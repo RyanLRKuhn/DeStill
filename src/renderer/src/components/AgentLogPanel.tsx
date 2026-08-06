@@ -1,21 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../context/AppContext'
-
-interface AgentLog {
-  taskId: string
-  lines: string[]
-  exited: boolean
-  exitCode: number | null
-}
+import { useAgentLogs } from '../context/AgentLogContext'
 
 function AgentInput({ taskId }: { taskId: string }) {
+  const { sendInput } = useAgentLogs()
   const [text, setText] = useState('')
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!text.trim()) return
-    window.agent.sendInput({ taskId, text: text.trim() })
-    setText('')
+    const result = await sendInput(taskId, text.trim())
+    if (result.success) setText('')
   }
 
   return (
@@ -35,43 +30,26 @@ function AgentInput({ taskId }: { taskId: string }) {
 
 export function AgentLogPanel() {
   const { state } = useApp()
-  const [logs, setLogs] = useState<Record<string, AgentLog>>({})
+  const { entries, exited } = useAgentLogs()
   const [open, setOpen] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    const unsubLog = window.agent.onLog(({ taskId, chunk }) => {
-      setLogs((prev) => {
-        const entry = prev[taskId] ?? { taskId, lines: [], exited: false, exitCode: null }
-        return { ...prev, [taskId]: { ...entry, lines: [...entry.lines, chunk] } }
-      })
-      setOpen(true)
-    })
-    const unsubExited = window.agent.onExited(({ taskId, code }) => {
-      setLogs((prev) => {
-        const entry = prev[taskId] ?? { taskId, lines: [], exited: false, exitCode: null }
-        return { ...prev, [taskId]: { ...entry, exited: true, exitCode: code } }
-      })
-    })
-    return () => { unsubLog(); unsubExited() }
-  }, [])
-
-  useEffect(() => {
-    if (open) bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [logs, open])
-
-  // Show panel as soon as any task has agent status, even before stdout arrives
+  // Panel membership: tasks currently in agent status, plus active tasks
+  // that produced output this session.
   const agentTasks = state.tasks.filter((t) => t.status === 'agent')
   const activeTaskIds = new Set(state.tasks.filter((t) => !t.completed).map((t) => t.id))
   const allTaskIds = new Set([
     ...agentTasks.map((t) => t.id),
-    ...Object.keys(logs).filter((id) => activeTaskIds.has(id))
+    ...Object.keys(entries).filter((id) => activeTaskIds.has(id))
   ])
 
-  // Open panel automatically when new agent tasks appear
   useEffect(() => {
     if (agentTasks.length > 0) setOpen(true)
   }, [agentTasks.length])
+
+  useEffect(() => {
+    if (open) bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [entries, open])
 
   if (allTaskIds.size === 0) return null
 
@@ -92,20 +70,24 @@ export function AgentLogPanel() {
       {open && (
         <div className="agent-log-body">
           {Array.from(allTaskIds).map((taskId) => {
-            const entry = logs[taskId]
-            const exited = entry?.exited ?? false
-            const exitCode = entry?.exitCode ?? null
-            const lines = entry?.lines ?? []
+            const task = state.tasks.find((t) => t.id === taskId)
+            const running = task?.status === 'agent'
+            const exitCode = exited[taskId]
+            const lines = entries[taskId] ?? []
             return (
               <div key={taskId} className="agent-log-task">
                 <div className="agent-log-task-header">
                   <span className="agent-log-task-title">{getTaskTitle(taskId)}</span>
-                  <span className={`agent-log-task-status ${exited ? 'exited' : 'running'}`}>
-                    {exited ? `exited ${exitCode ?? '?'}` : lines.length === 0 ? 'starting…' : 'running'}
+                  <span className={`agent-log-task-status ${running ? 'running' : 'exited'}`}>
+                    {running
+                      ? lines.length === 0 ? 'starting…' : 'running'
+                      : `exited ${exitCode ?? '?'}`}
                   </span>
                 </div>
-                <pre className="agent-log-output">{lines.join('')}</pre>
-                {!exited && <AgentInput taskId={taskId} />}
+                <pre className="agent-log-output">
+                  {lines.map((l) => (l.role === 'user' ? `\n> ${l.text}\n` : l.text)).join('')}
+                </pre>
+                {running && <AgentInput taskId={taskId} />}
               </div>
             )
           })}

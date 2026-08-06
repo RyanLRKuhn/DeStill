@@ -231,3 +231,63 @@ export async function syncGithubPrReviews(
   console.log(`[github] Created ${created} PR review tasks`);
   return { created };
 }
+
+// Fetch review feedback on a PR (reviews, inline review comments, and
+// conversation comments) formatted for injection into a follow-up prompt.
+// Returns "" when there is nothing useful or on any error.
+export async function fetchPrReviewContext(
+  prUrl: string,
+  token: string,
+): Promise<string> {
+  const m = prUrl.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
+  if (!m) return "";
+  const [, owner, repo, num] = m;
+  const base = `https://api.github.com/repos/${owner}/${repo}`;
+  try {
+    const [reviewsBody, inlineBody, convoBody] = await Promise.all([
+      githubGet(`${base}/pulls/${num}/reviews?per_page=30`, token),
+      githubGet(`${base}/pulls/${num}/comments?per_page=50`, token),
+      githubGet(`${base}/issues/${num}/comments?per_page=50`, token),
+    ]);
+
+    const reviews = JSON.parse(reviewsBody) as {
+      user?: { login?: string };
+      state?: string;
+      body?: string;
+    }[];
+    const inline = JSON.parse(inlineBody) as {
+      user?: { login?: string };
+      path?: string;
+      line?: number;
+      original_line?: number;
+      body?: string;
+    }[];
+    const convo = JSON.parse(convoBody) as {
+      user?: { login?: string };
+      body?: string;
+    }[];
+
+    const lines: string[] = [];
+    for (const r of reviews) {
+      if (!r.body?.trim() && r.state === "COMMENTED") continue;
+      lines.push(`- [review:${r.state ?? "?"}] ${r.user?.login ?? "?"}: ${r.body?.trim() || "(no comment)"}`);
+    }
+    for (const c of inline) {
+      if (!c.body?.trim()) continue;
+      const loc = c.path ? ` (${c.path}:${c.line ?? c.original_line ?? "?"})` : "";
+      lines.push(`- [inline]${loc} ${c.user?.login ?? "?"}: ${c.body.trim()}`);
+    }
+    for (const c of convo) {
+      if (!c.body?.trim()) continue;
+      lines.push(`- [comment] ${c.user?.login ?? "?"}: ${c.body.trim()}`);
+    }
+
+    if (lines.length === 0) return "";
+    let text = ["## PR Feedback", `Feedback on the existing PR (${prUrl}). Address each actionable item:`, ...lines].join("\n");
+    if (text.length > 8000) text = text.slice(0, 8000) + "\n…(truncated)";
+    return text;
+  } catch (err) {
+    console.error("[github] fetchPrReviewContext failed:", err);
+    return "";
+  }
+}

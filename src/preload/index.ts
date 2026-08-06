@@ -37,12 +37,17 @@ contextBridge.exposeInMainWorld('jira', {
 
 contextBridge.exposeInMainWorld('linear', {
   fetchStates: (params: { apiKey: string }) => ipcRenderer.invoke('linear:fetch-states', params),
-  resync: () => ipcRenderer.invoke('linear:resync')
+  resync: () => ipcRenderer.invoke('linear:resync'),
+  updateDescription: (params: { ticketUrl: string; breakdown: string }) =>
+    ipcRenderer.invoke('linear:update-description', params)
 })
 
 contextBridge.exposeInMainWorld('agent', {
-  spawn: (params: { taskId: string; taskDescription: string; repoPath: string }) =>
+  spawn: (params: { taskId: string; repoPath: string }) =>
     ipcRenderer.invoke('agent:spawn', params),
+
+  plan: (params: { taskId: string }) =>
+    ipcRenderer.invoke('agent:plan', params),
 
   sendInput: (params: { taskId: string; text: string }) =>
     ipcRenderer.invoke('agent:input', params),

@@ -22,6 +22,11 @@ export function CompletedDrawer() {
     .filter((g) => g.tasks.length > 0)
 
   const orphaned = completed.filter((t) => !state.columns.find((c) => c.id === t.columnId))
+  const orphanGroups = new Map<string, typeof orphaned>()
+  for (const t of orphaned) {
+    const name = t.archivedColumnName ?? 'Other'
+    orphanGroups.set(name, [...(orphanGroups.get(name) ?? []), t])
+  }
 
   return (
     <div className="completed-drawer">
@@ -34,14 +39,14 @@ export function CompletedDrawer() {
             ))}
           </div>
         ))}
-        {orphaned.length > 0 && (
-          <div className="completed-group">
-            <h3 className="completed-group-name">Other</h3>
-            {orphaned.map((task) => (
+        {Array.from(orphanGroups.entries()).map(([name, tasks]) => (
+          <div key={name} className="completed-group">
+            <h3 className="completed-group-name">{name} <span className="completed-group-archived">(archived)</span></h3>
+            {tasks.map((task) => (
               <TaskCard key={task.id} task={task} />
             ))}
           </div>
-        )}
+        ))}
       </div>
     </div>
   )

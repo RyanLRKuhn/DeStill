@@ -9,9 +9,10 @@ import { ColumnSettingsModal } from './ColumnSettingsModal'
 
 interface Props {
   column: ColumnType
+  onOpenSession?: (columnId: string) => void
 }
 
-export function Column({ column }: Props) {
+export function Column({ column, onOpenSession }: Props) {
   const { state, dispatch } = useApp()
   const [showModal, setShowModal] = useState(false)
   const [showScheduleModal, setShowScheduleModal] = useState(false)
@@ -27,7 +28,7 @@ export function Column({ column }: Props) {
 
   async function handleResync() {
     setSyncing(true)
-    await Promise.all([window.jira.resync(), window.github.resync()])
+    await Promise.all([window.jira.resync(), window.linear.resync(), window.github.resync()])
     setSyncing(false)
   }
 
@@ -79,7 +80,13 @@ export function Column({ column }: Props) {
   return (
     <div className={`column ${waiting ? 'column-waiting' : ''}`}>
       <div className="column-header">
-        <h2 className="column-name">{column.name}</h2>
+        <h2
+          className={`column-name${column.repoPath && onOpenSession ? ' column-name-clickable' : ''}`}
+          onClick={column.repoPath && onOpenSession ? () => onOpenSession(column.id) : undefined}
+          title={column.repoPath && onOpenSession ? 'Open agent sessions' : undefined}
+        >
+          {column.name}
+        </h2>
         {waiting && <span className="column-waiting-badge">waiting</span>}
         {!isInbox && (
           <>
@@ -132,7 +139,7 @@ export function Column({ column }: Props) {
         <button className="add-task-btn" onClick={() => setShowModal(true)}>+ Add task</button>
         <button className="schedule-task-btn" onClick={() => setShowScheduleModal(true)} title="Schedule task">⏱</button>
         {isInbox && (
-          <button className="schedule-task-btn" onClick={handleResync} disabled={syncing} title="Resync Jira">
+          <button className="schedule-task-btn" onClick={handleResync} disabled={syncing} title="Resync tickets">
             {syncing ? '…' : '↻'}
           </button>
         )}

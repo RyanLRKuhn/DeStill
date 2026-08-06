@@ -13,9 +13,25 @@ import { randomUUID } from "crypto";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { spawn, execSync, ChildProcess } from "child_process";
 import Store from "electron-store";
-import { initJiraSync, fetchJiraStatuses, fetchJiraProjects, initialJiraSync } from "./jira-sync";
-import { syncGithubPrReviews, testGithubCredentials, debugGithubSync } from "./github-sync";
-import { initialLinearSync, fetchLinearStates } from "./linear-sync";
+import {
+  initJiraSync,
+  fetchJiraStatuses,
+  fetchJiraProjects,
+  initialJiraSync,
+} from "./jira-sync";
+import {
+  syncGithubPrReviews,
+  testGithubCredentials,
+  debugGithubSync,
+  fetchPrReviewContext,
+} from "./github-sync";
+import {
+  initialLinearSync,
+  fetchLinearStates,
+  fetchLinearIssueDetails,
+  updateLinearIssueDescription,
+} from "./linear-sync";
+import { fetchJiraIssueDetails } from "./jira-sync";
 
 const PORT = 7842;
 
@@ -28,10 +44,21 @@ interface Task {
   completed: boolean;
   completedAt?: string;
   ticket?: string;
+  taskType?: string;
   status?: string;
   agentGenerated?: boolean;
   agentId?: string;
+  dueDate?: string;
   prUrl?: string;
+  // Agent/branch continuity
+  branchName?: string;
+  agentSessionId?: string;
+  agentWorktree?: string;
+  // Completion record
+  completionSummary?: string;
+  agentCostUsd?: number;
+  agentDurationMs?: number;
+  archivedColumnName?: string;
 }
 
 type RecurrenceRule =
@@ -56,7 +83,7 @@ interface ScheduledTask {
 }
 
 interface AppData {
-  columns: { id: string; name: string }[];
+  columns: { id: string; name: string; repoPath?: string; baseBranch?: string }[];
   tasks: Task[];
   prompts?: Record<string, string>;
   scheduledTasks?: ScheduledTask[];
@@ -100,6 +127,79 @@ interface AgentEntry {
   worktreePath: string;
 }
 const activeAgents = new Map<string, AgentEntry>();
+
+// Tools agents may never use. Web access is fully denied (prompt-injection
+// surface); the Bash rules are best-effort pattern denials on top of that.
+// These deny rules still apply under --dangerously-skip-permissions.
+const AGENT_DISALLOWED_TOOLS = [
+  "WebFetch",
+  "WebSearch",
+  "Bash(curl:*)",
+  "Bash(wget:*)",
+  "Bash(rm -rf:*)",
+  "Bash(git push --force:*)",
+  "Bash(git push -f:*)",
+].join(",");
+
+function updateTaskFields(taskId: string, patch: Partial<Task>): void {
+  const data = store.get("appData") as AppData;
+  store.set("appData", {
+    ...data,
+    tasks: data.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
+  });
+  notifyRenderer();
+}
+
+// Extract "ABC-123" from Linear (/issue/ABC-123/...) or Jira (/browse/ABC-123) URLs.
+function parseTicketIdentifier(ticketUrl: string): string | null {
+  try {
+    const parts = new URL(ticketUrl).pathname.split("/").filter(Boolean);
+    const issueIdx = parts.indexOf("issue");
+    if (issueIdx !== -1 && parts[issueIdx + 1]) return parts[issueIdx + 1];
+    const browseIdx = parts.indexOf("browse");
+    if (browseIdx !== -1 && parts[browseIdx + 1]) return parts[browseIdx + 1];
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// Find an existing worktree that has `branch` checked out, if any.
+function findWorktreeForBranch(repoPath: string, branch: string): string | null {
+  try {
+    execSync("git worktree prune", { cwd: repoPath });
+    const out = execSync("git worktree list --porcelain", { cwd: repoPath }).toString();
+    for (const block of out.split("\n\n")) {
+      const wt = block.match(/^worktree (.+)$/m)?.[1];
+      const br = block.match(/^branch refs\/heads\/(.+)$/m)?.[1];
+      if (wt && br === branch) return wt;
+    }
+  } catch (err) {
+    console.error("[agent] worktree list failed:", err);
+  }
+  return null;
+}
+
+async function fetchTicketDetails(task: Task, settings: Settings): Promise<string> {
+  if (!task.ticket) return "";
+  const t = task.ticket;
+  if (t.includes("atlassian") && settings.jiraEmail && settings.jiraToken && settings.jiraBaseUrl) {
+    return fetchJiraIssueDetails(t, settings.jiraEmail, settings.jiraToken, settings.jiraBaseUrl);
+  }
+  if (t.includes("linear.app") && settings.linearApiKey) {
+    return fetchLinearIssueDetails(t, settings.linearApiKey);
+  }
+  return `Ticket: ${t}`;
+}
+
+function writeAgentMessage(proc: ChildProcess, text: string): boolean {
+  if (!proc.stdin || proc.stdin.destroyed) return false;
+  const msg = {
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text }] },
+  };
+  return proc.stdin.write(JSON.stringify(msg) + "\n");
+}
 
 function createTrayIcon(): Electron.NativeImage {
   // 16x16 RGBA — draw a minimal "T" shape as a template image
@@ -207,21 +307,48 @@ function agentCompleteTask(
   taskId: string,
   branchName: string,
   prUrl: string,
+  summary?: string,
 ): { success: boolean; reviewTaskId?: string; error?: string } {
   const data = store.get("appData") as AppData;
   const task = data.tasks.find((t) => t.id === taskId);
   if (!task) return { success: false, error: "Task not found" };
-  if (task.agentGenerated)
-    return {
-      success: false,
-      error: "Agent-generated tasks can only be completed by the user",
-    };
   if (task.status !== "agent")
     return {
       success: false,
       error:
         "Task is not in agent status. The agent must pick up the task before completing it.",
     };
+
+  const completionSummary = summary?.slice(0, 4000);
+
+  // Let the agent process exit cleanly now that its work is reported.
+  activeAgents.get(taskId)?.process.stdin?.end();
+
+  // Follow-up run on an agent-generated review task: the human review gate
+  // stays — record the update and hand the task back to the user un-completed.
+  if (task.agentGenerated) {
+    store.set("appData", {
+      ...data,
+      tasks: data.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              status: "idle",
+              branchName,
+              prUrl,
+              ...(completionSummary ? { completionSummary } : {}),
+            }
+          : t,
+      ),
+    });
+    notifyRenderer();
+    new Notification({
+      title: "Follow-up pushed",
+      body: `"${task.title}" — the PR has been updated and is ready for another look.`,
+      sound: "default",
+    }).show();
+    return { success: true };
+  }
 
   const updatedTasks = data.tasks.map((t) =>
     t.id === taskId
@@ -230,13 +357,16 @@ function agentCompleteTask(
           completed: true,
           completedAt: new Date().toISOString(),
           status: "idle",
+          branchName,
+          prUrl,
+          ...(completionSummary ? { completionSummary } : {}),
         }
       : t,
   );
 
   const reviewTask: Task = {
     id: randomUUID(),
-    title: "Review PR",
+    title: `Review PR: ${task.title}`,
     description: `Branch: ${branchName}`,
     columnId: task.columnId,
     createdAt: new Date().toISOString(),
@@ -244,6 +374,11 @@ function agentCompleteTask(
     status: "idle",
     agentGenerated: true,
     prUrl,
+    branchName,
+    ...(task.ticket ? { ticket: task.ticket } : {}),
+    ...(task.agentSessionId ? { agentSessionId: task.agentSessionId } : {}),
+    ...(task.agentWorktree ? { agentWorktree: task.agentWorktree } : {}),
+    ...(completionSummary ? { completionSummary } : {}),
   };
 
   const firstInColumn = updatedTasks.findIndex(
@@ -329,7 +464,8 @@ function startHttpServer(): void {
         })
         .map((t) => ({
           ...t,
-          columnName: data.columns.find((c) => c.id === t.columnId)?.name ?? null,
+          columnName:
+            data.columns.find((c) => c.id === t.columnId)?.name ?? null,
         }));
       return send(res, 200, tasks);
     }
@@ -341,6 +477,7 @@ function startHttpServer(): void {
           taskId?: string;
           branchName?: string;
           prUrl?: string;
+          summary?: string;
         };
         if (!body?.taskId || !body?.branchName || !body?.prUrl) {
           return send(res, 400, {
@@ -351,6 +488,7 @@ function startHttpServer(): void {
           body.taskId,
           body.branchName,
           body.prUrl,
+          typeof body.summary === "string" ? body.summary : undefined,
         );
         return send(res, result.success ? 200 : 404, result);
       } catch {
@@ -412,8 +550,21 @@ app.whenReady().then(() => {
   app.setName("Task Manager");
   app.setAppUserModelId("com.personal.taskmanager");
 
-  // TEMP: reset lastGithubSyncAt so next sync backfills 7 days
-  store.set("settings", { ...store.get("settings"), lastGithubSyncAt: undefined });
+  // No agent process can survive a restart — reset any task stuck in
+  // "agent" status so the panel and board reflect reality.
+  {
+    const d = store.get("appData") as AppData;
+    if (d.tasks.some((t) => t.status === "agent")) {
+      store.set("appData", {
+        ...d,
+        tasks: d.tasks.map((t) =>
+          t.status === "agent"
+            ? { ...t, status: "available", agentId: undefined }
+            : t,
+        ),
+      });
+    }
+  }
 
   ipcMain.handle("store:read", () => {
     return store.get("appData");
@@ -449,22 +600,41 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle("linear:fetch-states", async (_event, { apiKey }: { apiKey: string }) => {
-    try {
-      const states = await fetchLinearStates(apiKey);
-      return { states };
-    } catch (err) {
-      return { error: String(err) };
-    }
-  });
+  ipcMain.handle(
+    "linear:fetch-states",
+    async (_event, { apiKey }: { apiKey: string }) => {
+      try {
+        const states = await fetchLinearStates(apiKey);
+        return { states };
+      } catch (err) {
+        return { error: String(err) };
+      }
+    },
+  );
 
-  ipcMain.handle("github:debug", async (_event, { token, username, repos }: { token: string; username: string; repos: string[] }) => {
-    return debugGithubSync(token, username, repos);
-  });
+  ipcMain.handle(
+    "github:debug",
+    async (
+      _event,
+      {
+        token,
+        username,
+        repos,
+      }: { token: string; username: string; repos: string[] },
+    ) => {
+      return debugGithubSync(token, username, repos);
+    },
+  );
 
-  ipcMain.handle("github:test", async (_event, { token, username }: { token: string; username: string }) => {
-    return testGithubCredentials(token, username);
-  });
+  ipcMain.handle(
+    "github:test",
+    async (
+      _event,
+      { token, username }: { token: string; username: string },
+    ) => {
+      return testGithubCredentials(token, username);
+    },
+  );
 
   ipcMain.handle("github:resync", async () => {
     try {
@@ -479,11 +649,14 @@ app.whenReady().then(() => {
     "jira:fetch-projects",
     async (
       _event,
-      { baseUrl, email, token }: { baseUrl: string; email: string; token: string },
+      {
+        baseUrl,
+        email,
+        token,
+      }: { baseUrl: string; email: string; token: string },
     ) => {
       try {
         const projects = await fetchJiraProjects(baseUrl, email, token);
-        console.log("[jira] fetched projects:", projects);
         return { projects };
       } catch (err) {
         return { error: String(err) };
@@ -503,8 +676,12 @@ app.whenReady().then(() => {
       }: { baseUrl: string; email: string; token: string; projectKey: string },
     ) => {
       try {
-        const statuses = await fetchJiraStatuses(baseUrl, email, token, projectKey);
-        console.log("[jira] fetched statuses:", statuses);
+        const statuses = await fetchJiraStatuses(
+          baseUrl,
+          email,
+          token,
+          projectKey,
+        );
         return { statuses };
       } catch (err) {
         return { error: String(err) };
@@ -520,9 +697,10 @@ app.whenReady().then(() => {
         taskId,
         branchName,
         prUrl,
-      }: { taskId: string; branchName: string; prUrl: string },
+        summary,
+      }: { taskId: string; branchName: string; prUrl: string; summary?: string },
     ) => {
-      return agentCompleteTask(taskId, branchName, prUrl);
+      return agentCompleteTask(taskId, branchName, prUrl, summary);
     },
   );
 
@@ -531,8 +709,10 @@ app.whenReady().then(() => {
     (_event, { taskId, text }: { taskId: string; text: string }) => {
       const entry = activeAgents.get(taskId);
       if (!entry) return { success: false, error: "No active agent for task" };
-      entry.process.stdin?.write(text + "\n");
-      return { success: true };
+      const ok = writeAgentMessage(entry.process, text);
+      return ok
+        ? { success: true }
+        : { success: false, error: "Agent stdin is not writable" };
     },
   );
 
@@ -540,65 +720,190 @@ app.whenReady().then(() => {
     "agent:spawn",
     async (
       _event,
-      {
-        taskId,
-        taskDescription,
-        repoPath,
-      }: { taskId: string; taskDescription: string; repoPath: string },
+      { taskId, repoPath: repoPathArg }: { taskId: string; repoPath: string },
     ) => {
-      console.log(`[agent:spawn] taskId=${taskId} repoPath=${repoPath}`);
-      const agentId = randomUUID();
-
-      // Update task: status = 'agent', agentId
       const data = store.get("appData") as AppData;
-      const updatedTasks = data.tasks.map((t) =>
-        t.id === taskId ? { ...t, status: "agent", agentId } : t,
-      );
-      store.set("appData", { ...data, tasks: updatedTasks });
-      notifyRenderer();
+      const task = data.tasks.find((t) => t.id === taskId);
+      if (!task) return { success: false, error: "Task not found" };
+      if (activeAgents.has(taskId))
+        return { success: false, error: "An agent is already running for this task" };
 
-      // Create git worktree
-      const worktreePath = join(
-        repoPath,
-        "..",
-        ".task-worktrees",
-        `task-${taskId}`,
+      const column = data.columns.find((c) => c.id === task.columnId);
+      const repoPath = column?.repoPath || repoPathArg;
+      if (!repoPath)
+        return { success: false, error: "No repository linked to this column" };
+      const baseBranch = column?.baseBranch?.trim() || "main";
+
+      // Follow-up mode: the task already has a branch (Review PR tasks, or
+      // any task an agent previously completed against a branch).
+      const isFollowUp = Boolean(task.branchName);
+      const identifier = task.ticket ? parseTicketIdentifier(task.ticket) : null;
+      const branchName = isFollowUp
+        ? task.branchName!
+        : identifier
+          ? `feature/${identifier.replace(/[^A-Za-z0-9._/-]/g, "-")}`
+          : `task/${taskId.slice(0, 8)}`;
+
+      console.log(
+        `[agent:spawn] taskId=${taskId} repo=${repoPath} branch=${branchName} followUp=${isFollowUp} base=${baseBranch}`,
       );
-      console.log(`[agent:spawn] creating worktree at ${worktreePath}`);
-      try {
-        execSync(`git worktree add "${worktreePath}" -b "task/${taskId}"`, {
-          cwd: repoPath,
-        });
-        console.log(`[agent:spawn] worktree created`);
-      } catch (err) {
-        console.error(`[agent:spawn] worktree failed:`, err);
-        const d = store.get("appData") as AppData;
-        store.set("appData", {
-          ...d,
-          tasks: d.tasks.map((t) =>
-            t.id === taskId
-              ? { ...t, status: "available", agentId: undefined }
-              : t,
-          ),
-        });
-        notifyRenderer();
+
+      const agentId = randomUUID();
+      updateTaskFields(taskId, { status: "agent", agentId });
+
+      const failSpawn = (err: unknown) => {
+        console.error(`[agent:spawn] failed:`, err);
+        updateTaskFields(taskId, { status: "available", agentId: undefined });
         return { success: false, error: String(err) };
+      };
+
+      // ── Resolve the worktree ─────────────────────────────
+      // Reuse an existing worktree that already has this branch checked out
+      // (git refuses to check out the same branch in two worktrees).
+      let worktreePath = findWorktreeForBranch(repoPath, branchName);
+      if (worktreePath) {
+        console.log(`[agent:spawn] reusing worktree ${worktreePath}`);
+      } else {
+        worktreePath = join(repoPath, "..", ".task-worktrees", `task-${taskId}`);
+        try {
+          try {
+            execSync(`git fetch origin "${isFollowUp ? branchName : baseBranch}"`, {
+              cwd: repoPath,
+            });
+          } catch {
+            console.warn(`[agent:spawn] fetch failed — continuing with local refs`);
+          }
+          if (isFollowUp) {
+            try {
+              // Branch exists locally
+              execSync(`git worktree add "${worktreePath}" "${branchName}"`, { cwd: repoPath });
+            } catch {
+              // Branch only exists on origin
+              execSync(
+                `git worktree add "${worktreePath}" -b "${branchName}" "origin/${branchName}"`,
+                { cwd: repoPath },
+              );
+            }
+          } else {
+            try {
+              execSync(
+                `git worktree add "${worktreePath}" -b "${branchName}" "origin/${baseBranch}"`,
+                { cwd: repoPath },
+              );
+            } catch {
+              try {
+                // Branch already exists from a previous run — attach to it
+                execSync(`git worktree add "${worktreePath}" "${branchName}"`, { cwd: repoPath });
+              } catch {
+                // No origin/<base> (e.g. no remote) — branch off the local base
+                // branch, NOT the currently checked-out HEAD.
+                execSync(
+                  `git worktree add "${worktreePath}" -b "${branchName}" "${baseBranch}"`,
+                  { cwd: repoPath },
+                );
+              }
+            }
+          }
+          console.log(`[agent:spawn] worktree ready at ${worktreePath}`);
+        } catch (err) {
+          return failSpawn(err);
+        }
       }
 
-      // Spawn claude — extend PATH so the binary is found when launched outside a shell
-      const settings = store.get("settings");
+      // Resume only when the prior session ran in this same worktree —
+      // Claude Code sessions are scoped to their working directory.
+      const resumeSessionId =
+        task.agentSessionId && task.agentWorktree === worktreePath
+          ? task.agentSessionId
+          : undefined;
+
+      updateTaskFields(taskId, { branchName, agentWorktree: worktreePath });
+
+      // ── Build the prompt ─────────────────────────────────
+      const settings = store.get("settings") as Settings;
+      const promptKey = isFollowUp
+        ? "followup"
+        : (task.taskType ?? (task.ticket ? "work" : "personal"));
+      const promptTemplate =
+        (data.prompts as Record<string, string> | undefined)?.[promptKey] ?? "";
+
+      const ticketDetails = await fetchTicketDetails(task, settings);
+
+      let prFeedback = "";
+      if (isFollowUp && task.prUrl && settings.githubToken) {
+        prFeedback = await fetchPrReviewContext(task.prUrl, settings.githubToken);
+      }
+
+      const branchContext = isFollowUp
+        ? [
+            "## Branch Context",
+            `You are already checked out on the existing branch \`${branchName}\` inside a dedicated git worktree. Do NOT create or switch branches.`,
+            task.prUrl
+              ? `An open draft PR already exists for this branch: ${task.prUrl} — push your commits to this branch to update it. Do NOT open a new PR.`
+              : `Push your commits with: git push origin ${branchName}`,
+          ].join("\n")
+        : [
+            "## Branch Context",
+            `You are already checked out on the new branch \`${branchName}\` (created from origin/${baseBranch}) inside a dedicated git worktree. Do NOT create or switch branches.`,
+            `Open your draft PR against \`${baseBranch}\`.`,
+          ].join("\n");
+
+      const completionContext = [
+        "## Completion",
+        `Task ID for the completion endpoint: ${taskId}`,
+        "When your work is pushed and the PR is created or updated, you MUST call:",
+        "curl -s -X POST http://127.0.0.1:7842/task/agent-complete \\",
+        "  -H 'Content-Type: application/json' \\",
+        `  -d '{"taskId":"${taskId}","branchName":"<branch>","prUrl":"<url>","summary":"<2-5 sentence summary of what you implemented, what you intentionally left out, and any TODOs for the reviewer>"}'`,
+      ].join("\n");
+
+      const taskDescription = [
+        promptTemplate,
+        branchContext,
+        completionContext,
+        ticketDetails,
+        prFeedback,
+        [task.title, task.description].filter(Boolean).join("\n"),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      // ── Spawn claude ─────────────────────────────────────
       const spawnEnv: NodeJS.ProcessEnv = {
         ...process.env,
         PATH: `/usr/local/bin:/opt/homebrew/bin:${process.env.HOME ?? ""}/.local/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
         ...(settings.jiraToken ? { JIRA_API_TOKEN: settings.jiraToken } : {}),
       };
-      console.log(`[agent:spawn] spawning claude in ${worktreePath}`);
-      const claudeProcess = spawn(
-        "claude",
-        ["--dangerously-skip-permissions", "-p", taskDescription],
-        { cwd: worktreePath, stdio: ["ignore", "pipe", "pipe"], env: spawnEnv },
-      );
+      const args = [
+        "-p",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+        "--dangerously-skip-permissions",
+        "--disallowedTools",
+        AGENT_DISALLOWED_TOOLS,
+      ];
+      if (resumeSessionId) args.push("--resume", resumeSessionId);
+
+      console.log(`[agent:spawn] spawning claude in ${worktreePath} (resume=${resumeSessionId ?? "no"})`);
+      const claudeProcess = spawn("claude", args, {
+        cwd: worktreePath,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: spawnEnv,
+      });
       console.log(`[agent:spawn] claude pid=${claudeProcess.pid}`);
+
+      claudeProcess.on("error", (err) => {
+        console.error(`[agent:spawn] spawn error:`, err);
+        activeAgents.delete(taskId);
+        updateTaskFields(taskId, { status: "available", agentId: undefined });
+      });
+
+      // Initial prompt goes over stdin as a stream-json user message; stdin
+      // stays open so the user (or a follow-up instruction) can reply.
+      writeAgentMessage(claudeProcess, taskDescription);
 
       activeAgents.set(taskId, {
         agentId,
@@ -606,27 +911,150 @@ app.whenReady().then(() => {
         worktreePath,
       });
 
-      const emit = (chunk: Buffer) => {
-        const text = chunk.toString();
+      const emitText = (text: string) => {
         process.stdout.write(`[agent ${taskId.slice(0, 8)}] ${text}`);
         BrowserWindow.getAllWindows().forEach((win) =>
           win.webContents.send("agent:log", { taskId, chunk: text }),
         );
       };
-      claudeProcess.stdout?.on("data", emit);
-      claudeProcess.stderr?.on("data", emit);
+
+      let streamBuf = "";
+      claudeProcess.stdout?.on("data", (chunk: Buffer) => {
+        streamBuf += chunk.toString();
+        const lines = streamBuf.split("\n");
+        streamBuf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const event = JSON.parse(line);
+            if (event.type === "assistant") {
+              const content = event.message?.content;
+              if (Array.isArray(content)) {
+                for (const block of content) {
+                  if (block.type === "text") emitText(block.text + "\n");
+                }
+              }
+            } else if (event.type === "text") {
+              emitText(event.text);
+            } else if (event.type === "system" && event.subtype === "init" && event.session_id) {
+              updateTaskFields(taskId, { agentSessionId: event.session_id });
+            } else if (event.type === "result") {
+              const patch: Partial<Task> = {};
+              if (typeof event.total_cost_usd === "number") patch.agentCostUsd = event.total_cost_usd;
+              if (typeof event.duration_ms === "number") patch.agentDurationMs = event.duration_ms;
+              if (Object.keys(patch).length > 0) updateTaskFields(taskId, patch);
+            }
+          } catch {
+            // non-JSON line — emit as-is
+            emitText(line + "\n");
+          }
+        }
+      });
+      claudeProcess.stderr?.on("data", (chunk: Buffer) => emitText(chunk.toString()));
 
       claudeProcess.on("exit", (code) => {
-        console.log(
-          `[agent:spawn] claude exited taskId=${taskId} code=${code}`,
-        );
+        console.log(`[agent:spawn] claude exited taskId=${taskId} code=${code}`);
         activeAgents.delete(taskId);
+        // If the agent died without reporting completion, release the task.
+        const d = store.get("appData") as AppData;
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (t && !t.completed && t.status === "agent") {
+          updateTaskFields(taskId, { status: "available", agentId: undefined });
+        }
         BrowserWindow.getAllWindows().forEach((win) =>
           win.webContents.send("agent:exited", { taskId, code }),
         );
       });
 
       return { success: true, agentId };
+    },
+  );
+
+  ipcMain.handle("agent:plan", async (_event, { taskId }: { taskId: string }) => {
+    const data = store.get("appData") as AppData;
+    const task = data.tasks.find((t) => t.id === taskId);
+    if (!task) return { success: false, error: "Task not found" };
+    const column = data.columns.find((c) => c.id === task.columnId);
+    if (!column?.repoPath)
+      return { success: false, error: "No repository linked to this column" };
+
+    const settings = store.get("settings") as Settings;
+    const ticketDetails = await fetchTicketDetails(task, settings);
+
+    const planPrompt = [
+      [
+        "You are in read-only planning mode inside this repository. Read the ticket below,",
+        "explore the codebase as needed, and produce a hierarchical breakdown of the work into",
+        "explicit tasks suitable for execution by an AI coding agent.",
+        "",
+        "Requirements:",
+        "- Output a markdown checklist, nested to show which subtasks belong together and their dependencies.",
+        "- Each item must be a concrete, verifiable action, referencing real files, modules, or patterns from this codebase where possible.",
+        "- End with a short 'Assumptions & open questions' section.",
+        "",
+        "Output ONLY the breakdown markdown — no preamble.",
+      ].join("\n"),
+      ticketDetails,
+      [task.title, task.description].filter(Boolean).join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const spawnEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `/usr/local/bin:/opt/homebrew/bin:${process.env.HOME ?? ""}/.local/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    };
+
+    return new Promise((resolve) => {
+      const proc = spawn(
+        "claude",
+        [
+          "-p",
+          planPrompt,
+          "--permission-mode",
+          "plan",
+          "--output-format",
+          "json",
+          "--disallowedTools",
+          "WebFetch,WebSearch",
+        ],
+        { cwd: column.repoPath!, stdio: ["ignore", "pipe", "pipe"], env: spawnEnv },
+      );
+      let out = "";
+      let errOut = "";
+      const timeout = setTimeout(() => {
+        proc.kill();
+        resolve({ success: false, error: "Plan run timed out after 5 minutes" });
+      }, 5 * 60_000);
+      proc.stdout?.on("data", (c: Buffer) => { out += c.toString(); });
+      proc.stderr?.on("data", (c: Buffer) => { errOut += c.toString(); });
+      proc.on("error", (err) => {
+        clearTimeout(timeout);
+        resolve({ success: false, error: String(err) });
+      });
+      proc.on("exit", (code) => {
+        clearTimeout(timeout);
+        try {
+          const parsed = JSON.parse(out) as { result?: string; is_error?: boolean };
+          if (parsed.result && !parsed.is_error) {
+            resolve({ success: true, plan: parsed.result });
+          } else {
+            resolve({ success: false, error: parsed.result || errOut.slice(-500) || `exit ${code}` });
+          }
+        } catch {
+          resolve({ success: false, error: (errOut || out).slice(-500) || `exit ${code}` });
+        }
+      });
+    });
+  });
+
+  ipcMain.handle(
+    "linear:update-description",
+    async (_event, { ticketUrl, breakdown }: { ticketUrl: string; breakdown: string }) => {
+      const settings = store.get("settings") as Settings;
+      if (!settings.linearApiKey)
+        return { success: false, error: "Linear API key not configured" };
+      return updateLinearIssueDescription(settings.linearApiKey, ticketUrl, breakdown);
     },
   );
 
@@ -679,7 +1107,9 @@ app.on("before-quit", (event) => {
     tasks: data.tasks.map((t) => {
       if (!agentTaskIds.has(t.id)) return t;
       const { agentId: _removed, ...rest } = t;
-      return rest;
+      return rest.status === "agent" && !rest.completed
+        ? { ...rest, status: "available" }
+        : rest;
     }),
   });
 

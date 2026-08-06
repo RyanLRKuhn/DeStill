@@ -3,6 +3,7 @@ import { Task, getTaskType } from '../types'
 import { getDegradationColor, getDegradationBg } from '../utils/degradation'
 import { useApp } from '../context/AppContext'
 import { EditTaskModal } from './EditTaskModal'
+import { PlanModal } from './PlanModal'
 
 interface Props {
   task: Task
@@ -11,6 +12,7 @@ interface Props {
 export function TaskCard({ task }: Props) {
   const { state, dispatch } = useApp()
   const [editing, setEditing] = useState(false)
+  const [planning, setPlanning] = useState(false)
   const accentColor = task.completed ? 'hsl(0, 0%, 40%)' : getDegradationColor(task.createdAt, task.dueDate)
   const bgColor = task.completed ? 'hsl(0, 0%, 12%)' : getDegradationBg(task.createdAt, task.dueDate)
 
@@ -40,12 +42,7 @@ export function TaskCard({ task }: Props) {
 
   function handleAgentSpawn() {
     const repoPath = column?.repoPath ?? ''
-    const prompt = state.prompts[taskType] ?? ''
-    const ticketLine = task.ticket ? `Jira ticket: ${task.ticket}\n` : ''
-    const taskDescription = prompt
-      ? `${prompt}\n\n${ticketLine}${task.title}\n${task.description}`
-      : `${ticketLine}${task.title}\n${task.description}`
-    window.agent.spawn({ taskId: task.id, taskDescription, repoPath })
+    window.agent.spawn({ taskId: task.id, repoPath })
   }
 
   return (
@@ -62,11 +59,16 @@ export function TaskCard({ task }: Props) {
               <button className="complete-btn" onClick={() => setEditing(true)} title="Edit task">
                 ✎
               </button>
+              {!task.completed && column?.repoPath && task.status !== 'agent' && !!task.ticket && (
+                <button className="complete-btn" onClick={() => setPlanning(true)} title="Plan breakdown">
+                  ⊞
+                </button>
+              )}
               {!task.completed && column?.repoPath && task.status !== 'agent' && taskType !== 'personal' && (
                 <button
                   className="complete-btn"
                   onClick={handleAgentSpawn}
-                  title="Spawn agent"
+                  title={task.branchName ? 'Spawn follow-up agent (existing branch)' : 'Spawn agent'}
                 >
                   ⚡
                 </button>
@@ -103,16 +105,36 @@ export function TaskCard({ task }: Props) {
               </button>
             )}
             {task.agentGenerated && !task.prUrl && <span className="task-type-badge">agent</span>}
-            {task.ticket && <span className="task-ticket">{task.ticket}</span>}
+            {task.ticket && (
+              <a
+                className="task-ticket"
+                href={task.ticket}
+                target="_blank"
+                rel="noreferrer"
+                title="Open ticket"
+              >
+                {task.ticket.split('/').pop() ?? task.ticket}
+              </a>
+            )}
             {dueDateLabel && <span className={`task-due ${dueDateLabel.cls}`}>{dueDateLabel.label}</span>}
             <span className={`task-status task-status-${task.status ?? 'idle'}`}>
               {task.status === 'in_progress' ? 'In Progress' : task.status === 'agent' ? 'Agent' : task.status === 'available' ? 'Available' : 'Idle'}
             </span>
           </div>
           {task.description && <p className="task-description">{task.description}</p>}
+          {task.completed && task.completionSummary && (
+            <p className="task-summary">{task.completionSummary}</p>
+          )}
+          {task.completed && (task.agentCostUsd != null || task.agentDurationMs != null) && (
+            <p className="task-agent-stats">
+              {task.agentCostUsd != null && <span>${task.agentCostUsd.toFixed(2)}</span>}
+              {task.agentDurationMs != null && <span>{Math.round(task.agentDurationMs / 60000)}m</span>}
+            </p>
+          )}
         </div>
       </div>
       {editing && <EditTaskModal task={task} onClose={() => setEditing(false)} />}
+      {planning && <PlanModal task={task} onClose={() => setPlanning(false)} />}
     </>
   )
 }

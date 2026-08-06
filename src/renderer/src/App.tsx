@@ -6,6 +6,8 @@ import { AddColumnInput } from './components/AddColumnInput'
 import { CompletedDrawer } from './components/CompletedDrawer'
 import { QuickCaptureModal } from './components/QuickCaptureModal'
 import { AgentLogPanel } from './components/AgentLogPanel'
+import { ColumnSessionView } from './components/ColumnSessionView'
+import { AgentLogProvider } from './context/AgentLogContext'
 import { SettingsPage } from './components/SettingsModal'
 import './styles.css'
 
@@ -13,6 +15,7 @@ function Board() {
   const { state } = useApp()
   const [showQuickCapture, setShowQuickCapture] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [sessionColumnId, setSessionColumnId] = useState<string | null>(null)
 
   useEffect(() => {
     return window.store.onQuickCapture(() => setShowQuickCapture(true))
@@ -26,6 +29,19 @@ function Board() {
     return <SettingsPage onClose={() => setShowSettings(false)} />
   }
 
+  const sessionColumn = state.columns.find((c) => c.id === sessionColumnId)
+  if (sessionColumn) {
+    return (
+      <div className="app">
+        <Toolbar onOpenSettings={() => setShowSettings(true)} />
+        <div className="main">
+          <ColumnSessionView column={sessionColumn} onClose={() => setSessionColumnId(null)} />
+        </div>
+        {showQuickCapture && <QuickCaptureModal onClose={() => setShowQuickCapture(false)} />}
+      </div>
+    )
+  }
+
   return (
     <div className="app">
       <Toolbar onOpenSettings={() => setShowSettings(true)} />
@@ -35,7 +51,7 @@ function Board() {
         ) : (
           <div className="board">
             {state.columns.map((col) => (
-              <Column key={col.id} column={col} />
+              <Column key={col.id} column={col} onOpenSession={setSessionColumnId} />
             ))}
             <AddColumnInput />
           </div>
@@ -50,7 +66,9 @@ function Board() {
 export default function App() {
   return (
     <AppProvider>
-      <Board />
+      <AgentLogProvider>
+        <Board />
+      </AgentLogProvider>
     </AppProvider>
   )
 }

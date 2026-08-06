@@ -14,7 +14,7 @@ type Action =
   | { type: 'LOAD'; data: AppData }
   | { type: 'ADD_COLUMN'; name: string; repoPath?: string }
   | { type: 'DELETE_COLUMN'; id: string }
-  | { type: 'EDIT_COLUMN'; id: string; repoPath: string }
+  | { type: 'EDIT_COLUMN'; id: string; repoPath: string; baseBranch?: string }
   | { type: 'ADD_TASK'; columnId: string; title: string; description: string; ticket?: string; taskType?: 'work' | 'personal' | 'freelance'; status?: WorkStatus; dueDate?: string; prUrl?: string }
   | { type: 'EDIT_TASK'; id: string; title: string; description: string; ticket?: string; taskType?: 'work' | 'personal' | 'freelance'; status?: WorkStatus; dueDate?: string; prUrl?: string }
   | { type: 'SET_TASK_STATUS'; id: string; status: WorkStatus }
@@ -28,7 +28,7 @@ type Action =
   | { type: 'DELETE_SCHEDULED_TASK'; id: string }
   | { type: 'TOGGLE_COMPLETED' }
 
-const defaultPrompts: Record<TaskType, string> = { work: '', personal: '', freelance: '', agent_generated: '' }
+const defaultPrompts: Record<TaskType, string> = { work: '', personal: '', freelance: '', agent_generated: '', followup: '' }
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -51,18 +51,26 @@ function reducer(state: State, action: Action): State {
       return { ...state, columns: [...state.columns, column] }
     }
 
-    case 'DELETE_COLUMN':
+    case 'DELETE_COLUMN': {
+      // Keep completed tasks — they are the long-term record of work done.
+      // Stamp the column name on them so the Completed view can still group.
+      const colName = state.columns.find((c) => c.id === action.id)?.name
       return {
         ...state,
         columns: state.columns.filter((c) => c.id !== action.id),
-        tasks: state.tasks.filter((t) => t.columnId !== action.id)
+        tasks: state.tasks
+          .filter((t) => t.columnId !== action.id || t.completed)
+          .map((t) =>
+            t.columnId === action.id ? { ...t, archivedColumnName: t.archivedColumnName ?? colName } : t
+          )
       }
+    }
 
     case 'EDIT_COLUMN':
       return {
         ...state,
         columns: state.columns.map((c) =>
-          c.id === action.id ? { ...c, repoPath: action.repoPath } : c
+          c.id === action.id ? { ...c, repoPath: action.repoPath, baseBranch: action.baseBranch } : c
         )
       }
 

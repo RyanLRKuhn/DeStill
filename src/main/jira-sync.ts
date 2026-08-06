@@ -111,6 +111,7 @@ export function createTaskIfNotExists(
   store: StoreInstance,
   notifyRenderer: () => void,
   ticketUrl: string,
+  title?: string,
 ): void {
   const data = store.get("appData") as AppData;
   if (data.tasks.some((t) => t.ticket === ticketUrl)) return;
@@ -126,8 +127,8 @@ export function createTaskIfNotExists(
     return;
   }
 
-  // Derive a human-readable title from the ticket key in the URL
-  const key = ticketUrl.split("/").pop() ?? ticketUrl;
+  // Use provided title, fall back to ticket key from URL
+  const key = title || ticketUrl.split("/").pop() || ticketUrl;
 
   store.set("appData", {
     ...data,
@@ -265,6 +266,7 @@ export async function startJiraWebhookServer(
       const issueKey: string | undefined = payload?.issue?.key;
       const statusName: string | undefined =
         payload?.issue?.fields?.status?.name;
+      const summary: string | undefined = payload?.issue?.fields?.summary;
       const { jiraBaseUrl, jiraStatusFilters = [] } = store.get(
         "settings",
       ) as JiraSettings;
@@ -283,7 +285,7 @@ export async function startJiraWebhookServer(
           );
         } else {
           const ticketUrl = `${jiraBaseUrl}/browse/${issueKey}`;
-          createTaskIfNotExists(store, notifyRenderer, ticketUrl);
+          createTaskIfNotExists(store, notifyRenderer, ticketUrl, summary);
         }
       } else {
         console.warn(
@@ -322,15 +324,8 @@ export async function initialJiraSync(
 
   console.log("[jira] Running initial Jira sync...");
   try {
-    console.log("settings:", {
-      jiraBaseUrl,
-      jiraStatusFilters: settings.jiraStatusFilters,
-      jiraEmail: settings.jiraEmail,
-      jiraToken: settings.jiraToken ? "******" : undefined,
-    });
     const { jiraStatusFilters = [], jiraEmail, jiraToken } = settings;
 
-    console.log("jiraStatusFilters:", jiraStatusFilters);
     if (jiraStatusFilters.length === 0) {
       console.warn(
         "[jira] No status filters configured — skipping initial sync",
@@ -338,8 +333,6 @@ export async function initialJiraSync(
       return;
     }
 
-    console.log("jiraEmail:", jiraEmail);
-    console.log("jiraToken:", jiraToken ? "******" : undefined);
     if (!jiraEmail || !jiraToken) {
       console.warn(
         "[jira] jiraEmail or jiraToken not configured — skipping initial sync",
@@ -348,18 +341,16 @@ export async function initialJiraSync(
     }
 
     const auth = Buffer.from(`${jiraEmail}:${jiraToken}`).toString("base64");
-    console.log("auth:", auth ? "******" : undefined);
     const statusList = jiraStatusFilters.map((s) => `"${s}"`).join(", ");
     const jql = encodeURIComponent(
       `assignee = currentUser() AND status in (${statusList})`,
     );
     const body = await jiraGet(
-      `${jiraBaseUrl.replace(/\/+$/, "")}/rest/api/3/search/jql?jql=${jql}&fields=key,status&maxResults=100`,
+      `${jiraBaseUrl.replace(/\/+$/, "")}/rest/api/3/search/jql?jql=${jql}&fields=key,status,summary&maxResults=100`,
       auth,
     );
-    console.log("[jira] Initial sync response:", body);
 
-    const json = JSON.parse(body) as { issues?: { key: string }[] };
+    const json = JSON.parse(body) as { issues?: { key: string; fields?: { summary?: string } }[] };
     const issues = json.issues ?? [];
     console.log(`[jira] Found ${issues.length} assigned tickets`);
 
@@ -369,6 +360,7 @@ export async function initialJiraSync(
         store,
         notifyRenderer,
         `${jiraBaseUrl}/browse/${issue.key}`,
+        issue.fields?.summary,
       );
     }
   } catch (err) {
@@ -408,7 +400,6 @@ export async function fetchJiraProjects(
     `${base}/rest/api/3/project/search?maxResults=100&orderBy=name`,
     auth,
   );
-  console.log("[jira] Fetched projects from Jira:", body);
   const json = JSON.parse(body) as { values: { key: string; name: string }[] };
   return json.values.map((p) => ({ key: p.key, name: p.name }));
 }
@@ -425,7 +416,6 @@ export async function fetchJiraStatuses(
     `${base}/rest/api/3/project/${encodeURIComponent(projectKey)}/statuses`,
     auth,
   );
-  console.log("[jira] Fetched statuses from Jira:", body);
   const issueTypes = JSON.parse(body) as { statuses: { name: string }[] }[];
   const seen = new Set<string>();
   const statuses: string[] = [];
@@ -447,4 +437,57 @@ export async function initJiraSync(
   await startNgrokTunnel(store);
   await startJiraWebhookServer(store, notifyRenderer);
   await initialJiraSync(store, notifyRenderer);
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function adfToText(node: unknown, depth = 0): string {
+  if (!node || typeof node !== "object") return "";
+  const n = node as { type?: string; text?: string; content?: unknown[] };
+  if (n.text) return n.text;
+  if (!n.content || !Array.isArray(n.content)) return "";
+  const sep = n.type === "paragraph" || n.type === "listItem" ? "\n" : "";
+  return n.content.map((c) => adfToText(c, depth + 1)).join("") + (depth > 0 ? sep : "");
+}
+
+export async function fetchJiraIssueDetails(
+  ticketUrl: string,
+  email: string,
+  token: string,
+  baseUrl: string,
+): Promise<string> {
+  const issueKey = ticketUrl.split("/browse/").pop()?.split(/[/?#]/)[0] ?? "";
+  if (!issueKey) return `Ticket: ${ticketUrl}`;
+  const auth = Buffer.from(`${email}:${token}`).toString("base64");
+  const base = baseUrl.replace(/\/+$/, "");
+  try {
+    const body = await jiraGet(
+      `${base}/rest/api/3/issue/${issueKey}?fields=summary,description,status,priority,issuetype`,
+      auth,
+    );
+    const json = JSON.parse(body) as {
+      fields?: {
+        summary?: string;
+        description?: unknown;
+        status?: { name: string };
+        priority?: { name: string };
+        issuetype?: { name: string };
+      };
+    };
+    const f = json.fields ?? {};
+    const lines: string[] = [
+      `Ticket: ${ticketUrl}`,
+      f.summary ? `Title: ${f.summary}` : "",
+      f.issuetype?.name ? `Type: ${f.issuetype.name}` : "",
+      f.priority?.name ? `Priority: ${f.priority.name}` : "",
+      f.status?.name ? `Status: ${f.status.name}` : "",
+    ].filter(Boolean);
+    if (f.description) {
+      const desc = adfToText(f.description).trim();
+      if (desc) lines.push(`\nDescription:\n${desc}`);
+    }
+    return lines.join("\n");
+  } catch (err) {
+    console.error("[jira] fetchJiraIssueDetails failed:", err);
+    return `Ticket: ${ticketUrl}`;
+  }
 }

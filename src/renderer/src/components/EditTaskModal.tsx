@@ -15,7 +15,7 @@ export function EditTaskModal({ task, onClose }: Props) {
   const initialValues: EditFormData = {
     title: task.title,
     description: task.description,
-    taskType: derivedType === 'agent_generated' ? 'work' : derivedType,
+    taskType: derivedType === 'agent_generated' || derivedType === 'followup' ? 'work' : derivedType,
     ticket: task.ticket,
     dueDate: task.dueDate,
     prUrl: task.prUrl,

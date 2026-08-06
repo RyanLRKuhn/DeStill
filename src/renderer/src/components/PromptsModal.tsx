@@ -1,6 +1,5 @@
 import React, { useState } from 'react'
 import { useApp } from '../context/AppContext'
-import { TaskType } from '../types'
 
 interface Props {
   onClose: () => void
@@ -11,11 +10,12 @@ export function PromptsModal({ onClose }: Props) {
   const [work, setWork] = useState(state.prompts.work)
   const [personal, setPersonal] = useState(state.prompts.personal)
   const [freelance, setFreelance] = useState(state.prompts.freelance)
+  const [followup, setFollowup] = useState(state.prompts.followup ?? '')
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    const types: TaskType[] = ['work', 'personal', 'freelance']
-    const values = { work, personal, freelance }
+    const types = ['work', 'personal', 'freelance', 'followup'] as const
+    const values: Record<(typeof types)[number], string> = { work, personal, freelance, followup }
     types.forEach((t) => {
       if (values[t] !== state.prompts[t]) {
         dispatch({ type: 'SET_PROMPT', taskType: t, prompt: values[t] })
@@ -55,6 +55,16 @@ export function PromptsModal({ onClose }: Props) {
               value={freelance}
               onChange={(e) => setFreelance(e.target.value)}
               placeholder="Prompt applied to all freelance tasks..."
+              rows={4}
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor="prompt-followup">Follow-up runs (existing branch/PR)</label>
+            <textarea
+              id="prompt-followup"
+              value={followup}
+              onChange={(e) => setFollowup(e.target.value)}
+              placeholder="Prompt applied when an agent continues work on an existing branch/draft PR..."
               rows={4}
             />
           </div>

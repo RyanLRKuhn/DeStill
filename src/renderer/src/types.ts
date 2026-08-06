@@ -8,9 +8,10 @@ export interface Column {
   id: string
   name: string
   repoPath?: string
+  baseBranch?: string
 }
 
-export type TaskType = 'work' | 'personal' | 'freelance' | 'agent_generated'
+export type TaskType = 'work' | 'personal' | 'freelance' | 'agent_generated' | 'followup'
 export type WorkStatus = 'idle' | 'in_progress' | 'agent' | 'available'
 
 export interface Task {
@@ -28,6 +29,13 @@ export interface Task {
   agentId?: string
   dueDate?: string
   prUrl?: string
+  branchName?: string
+  agentSessionId?: string
+  agentWorktree?: string
+  completionSummary?: string
+  agentCostUsd?: number
+  agentDurationMs?: number
+  archivedColumnName?: string
 }
 
 export function getTaskType(task: Task): TaskType {

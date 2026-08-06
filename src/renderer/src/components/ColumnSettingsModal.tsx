@@ -10,6 +10,7 @@ interface Props {
 export function ColumnSettingsModal({ column, onClose }: Props) {
   const { dispatch } = useApp()
   const [repoPath, setRepoPath] = useState(column.repoPath ?? '')
+  const [baseBranch, setBaseBranch] = useState(column.baseBranch ?? '')
   const [repos, setRepos] = useState<Repo[]>([])
 
   useEffect(() => {
@@ -18,7 +19,7 @@ export function ColumnSettingsModal({ column, onClose }: Props) {
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    dispatch({ type: 'EDIT_COLUMN', id: column.id, repoPath: repoPath.trim() })
+    dispatch({ type: 'EDIT_COLUMN', id: column.id, repoPath: repoPath.trim(), baseBranch: baseBranch.trim() || undefined })
     onClose()
   }
 
@@ -59,6 +60,17 @@ export function ColumnSettingsModal({ column, onClose }: Props) {
                 <p className="form-hint">Add repositories in Settings to select from a list.</p>
               </>
             )}
+          </div>
+          <div className="form-group">
+            <label htmlFor="col-base-branch">Base branch</label>
+            <input
+              id="col-base-branch"
+              type="text"
+              value={baseBranch}
+              onChange={(e) => setBaseBranch(e.target.value)}
+              placeholder="main"
+            />
+            <p className="form-hint">Agent branches are created from origin/&lt;base&gt; and PRs target it. Defaults to main.</p>
           </div>
           <div className="modal-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
