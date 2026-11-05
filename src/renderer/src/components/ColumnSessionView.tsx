@@ -18,7 +18,7 @@ function taskState(task: Task): { label: string; cls: string } {
 
 export function ColumnSessionView({ column, onClose }: Props) {
   const { state } = useApp()
-  const { entries, exited, sendInput } = useAgentLogs()
+  const { entries, exited, sendInput, startWithMessage, loadHistory } = useAgentLogs()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const [planning, setPlanning] = useState(false)
@@ -39,9 +39,16 @@ export function ColumnSessionView({ column, onClose }: Props) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [transcript.length, selected?.id])
 
+  const hasSession = Boolean(selected?.agentSessionId)
+  const canChat = isRunning || (hasSession && Boolean(column.repoPath))
+
   useEffect(() => {
     setSpawnError(null)
   }, [selected?.id])
+
+  useEffect(() => {
+    if (selected?.agentSessionId) void loadHistory(selected.id)
+  }, [selected?.id, selected?.agentSessionId, loadHistory])
 
   async function handleSpawn() {
     if (!selected || !column.repoPath) return
@@ -53,9 +60,13 @@ export function ColumnSessionView({ column, onClose }: Props) {
   async function handleSend(e: React.FormEvent) {
     e.preventDefault()
     if (!selected || !input.trim()) return
-    const result = await sendInput(selected.id, input.trim())
+    setSpawnError(null)
+    const text = input.trim()
+    const result = isRunning
+      ? await sendInput(selected.id, text)
+      : await startWithMessage(selected.id, column.repoPath ?? '', text)
     if (result.success) setInput('')
-    else setSpawnError(result.error ?? 'Failed to send input')
+    else setSpawnError(result.error ?? 'Failed to send message')
   }
 
   return (
@@ -104,7 +115,7 @@ export function ColumnSessionView({ column, onClose }: Props) {
                 )}
                 {!selected.completed && !isRunning && (
                   <button className="btn-primary" onClick={handleSpawn}>
-                    ⚡ {selected.branchName ? 'Follow up' : 'Start agent'}
+                    ⚡ Start agent
                   </button>
                 )}
               </div>
@@ -118,7 +129,7 @@ export function ColumnSessionView({ column, onClose }: Props) {
                     : selected.completionSummary
                       ? `Last run summary: ${selected.completionSummary}`
                       : selected.branchName
-                        ? 'No transcript this session. Follow up to continue work on the existing branch.'
+                        ? 'Send a message to continue where the agent left off.'
                         : 'No agent has run for this task yet.'}
                 </div>
               )}
@@ -140,12 +151,18 @@ export function ColumnSessionView({ column, onClose }: Props) {
                 className="session-input"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={isRunning ? 'Reply to the agent…' : 'Start an agent to chat'}
-                disabled={!isRunning}
+                placeholder={
+                  isRunning
+                    ? 'Reply to the agent…'
+                    : hasSession
+                      ? 'Message the agent (continues the session)…'
+                      : 'Launch an agent (⚡) to start a session'
+                }
+                disabled={!canChat}
                 autoComplete="off"
                 spellCheck={false}
               />
-              <button type="submit" className="btn-primary" disabled={!isRunning || !input.trim()}>
+              <button type="submit" className="btn-primary" disabled={!canChat || !input.trim()}>
                 Send
               </button>
             </form>

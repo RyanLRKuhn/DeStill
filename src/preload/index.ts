@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('store', {
 
 contextBridge.exposeInMainWorld('settings', {
   get: () => ipcRenderer.invoke('settings:get'),
-  set: (settings: { jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: { id: string; name: string; path: string }[]; jiraEnabled?: boolean; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[] }) =>
+  set: (settings: { jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: { id: string; name: string; path: string }[]; jiraEnabled?: boolean; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[]; githubToken?: string; githubUsername?: string; jiraProjectKey?: string; defaultModel?: string }) =>
     ipcRenderer.invoke('settings:set', settings)
 })
 
@@ -43,8 +43,11 @@ contextBridge.exposeInMainWorld('linear', {
 })
 
 contextBridge.exposeInMainWorld('agent', {
-  spawn: (params: { taskId: string; repoPath: string }) =>
+  spawn: (params: { taskId: string; repoPath: string; message?: string }) =>
     ipcRenderer.invoke('agent:spawn', params),
+
+  history: (params: { taskId: string }) =>
+    ipcRenderer.invoke('agent:history', params),
 
   plan: (params: { taskId: string }) =>
     ipcRenderer.invoke('agent:plan', params),

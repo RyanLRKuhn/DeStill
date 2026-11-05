@@ -41,7 +41,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
-  electronApp.setAppUserModelId('com.personal.taskmanager')
+  electronApp.setAppUserModelId('com.personal.destill')
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { RecurrenceRule, WorkStatus } from '../types'
+import { MODEL_OPTIONS, RecurrenceRule, WorkStatus } from '../types'
 
 type RecurrenceKind = 'once' | 'daily' | 'every_n_days' | 'weekly' | 'monthly'
 
@@ -27,6 +27,7 @@ export interface TaskFormData {
   ticket?: string
   dueDate?: string
   prUrl?: string
+  model?: string
 }
 
 export interface ScheduleFormData extends TaskFormData {
@@ -60,6 +61,7 @@ export function CreateTaskForm(props: Props) {
   const [ticket, setTicket] = useState(initValues?.ticket ?? '')
   const [dueDate, setDueDate] = useState(normalizeDueDate(initValues?.dueDate ?? ''))
   const [prUrl, setPrUrl] = useState(initValues?.prUrl ?? '')
+  const [model, setModel] = useState(initValues?.model ?? '')
   const [status, setStatus] = useState<WorkStatus>(initValues?.status ?? 'idle')
   const [timeOfDay, setTimeOfDay] = useState(defaultTime)
   const [kind, setKind] = useState<RecurrenceKind>('once')
@@ -91,6 +93,7 @@ export function CreateTaskForm(props: Props) {
       ticket: ticket.trim() || undefined,
       dueDate: dueDate || undefined,
       prUrl: prUrl.trim() || undefined,
+      model: model || undefined,
     }
     if (!base.title) return
     if (props.variant === 'edit') {
@@ -166,6 +169,20 @@ export function CreateTaskForm(props: Props) {
           onChange={(e) => setDueDate(e.target.value)}
         />
       </div>
+      {props.variant !== 'schedule' && (
+        <div className="form-group">
+          <label htmlFor="task-model">Agent model</label>
+          <select id="task-model" value={model} onChange={(e) => setModel(e.target.value)}>
+            <option value="">Default</option>
+            {MODEL_OPTIONS.map((m) => (
+              <option key={m.value} value={m.value}>{m.label}</option>
+            ))}
+            {model && !MODEL_OPTIONS.some((m) => m.value === model) && (
+              <option value={model}>{model}</option>
+            )}
+          </select>
+        </div>
+      )}
       <div className="form-group">
         <label htmlFor="task-desc">Description</label>
         <textarea

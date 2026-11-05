@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { nanoid } from 'nanoid'
-import { Repo } from '../types'
+import { MODEL_OPTIONS, Repo } from '../types'
 
 interface Props {
   onClose: () => void
@@ -20,6 +20,7 @@ export function SettingsPage({ onClose }: Props) {
   const [repos, setRepos] = useState<Repo[]>([])
   const [newRepoName, setNewRepoName] = useState('')
   const [newRepoPath, setNewRepoPath] = useState('')
+  const [defaultModel, setDefaultModel] = useState('')
   const [saved, setSaved] = useState(false)
 
   const [availableProjects, setAvailableProjects] = useState<{ key: string; name: string }[]>([])
@@ -50,6 +51,7 @@ export function SettingsPage({ onClose }: Props) {
       setJiraEnabled(s.jiraEnabled ?? false)
       setJiraProjectKey(s.jiraProjectKey ?? '')
       setRepos(s.repos ?? [])
+      setDefaultModel(s.defaultModel ?? '')
       setGithubToken(s.githubToken ?? '')
       setGithubUsername(s.githubUsername ?? '')
 
@@ -128,6 +130,7 @@ export function SettingsPage({ onClose }: Props) {
       jiraEnabled,
       jiraProjectKey: jiraProjectKey || undefined,
       repos,
+      defaultModel: defaultModel || undefined,
       githubToken: githubToken.trim() || undefined,
       githubUsername: githubUsername.trim() || undefined,
       linearApiKey: linearApiKey.trim() || undefined,
@@ -225,6 +228,23 @@ export function SettingsPage({ onClose }: Props) {
               placeholder="https://your-company.atlassian.net"
               autoComplete="off"
             />
+          </div>
+
+          <div className="settings-section">
+            <h3>Agents</h3>
+            <div className="form-group">
+              <label htmlFor="default-model">Default model</label>
+              <select id="default-model" value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+                <option value="">Opus (built-in default)</option>
+                {MODEL_OPTIONS.filter((m) => m.value !== 'opus').map((m) => (
+                  <option key={m.value} value={m.value}>{m.label}</option>
+                ))}
+                {defaultModel && !MODEL_OPTIONS.some((m) => m.value === defaultModel) && (
+                  <option value={defaultModel}>{defaultModel}</option>
+                )}
+              </select>
+              <p className="form-hint">Used for agent and plan runs unless a task sets its own model.</p>
+            </div>
           </div>
 
           <div className="settings-section">

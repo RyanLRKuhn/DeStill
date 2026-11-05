@@ -29,7 +29,7 @@ function githubGet(url: string, token: string): Promise<string> {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/vnd.github+json",
-          "User-Agent": "task-manager",
+          "User-Agent": "destill",
           "X-GitHub-Api-Version": "2022-11-28",
         },
       },

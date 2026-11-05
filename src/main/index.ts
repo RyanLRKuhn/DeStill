@@ -9,6 +9,8 @@ import {
   globalShortcut,
 } from "electron";
 import { join } from "path";
+import { homedir } from "os";
+import { existsSync, readdirSync, readFileSync } from "fs";
 import { randomUUID } from "crypto";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { spawn, execSync, ChildProcess } from "child_process";
@@ -59,6 +61,7 @@ interface Task {
   agentCostUsd?: number;
   agentDurationMs?: number;
   archivedColumnName?: string;
+  model?: string;
 }
 
 type RecurrenceRule =
@@ -106,6 +109,19 @@ interface Settings {
   linearApiKey?: string;
   linearEnabled?: boolean;
   linearStatusFilters?: string[];
+  defaultModel?: string;
+}
+
+const DEFAULT_MODEL = "opus";
+
+// Per-task override, then the global default, then opus. Passed straight to
+// `claude --model`, so reject anything that could be parsed as a flag.
+function resolveModel(taskModel: string | undefined, settings: Settings): string {
+  for (const candidate of [taskModel, settings.defaultModel]) {
+    const m = candidate?.trim();
+    if (m && /^[A-Za-z0-9][A-Za-z0-9._\-\[\]]*$/.test(m)) return m;
+  }
+  return DEFAULT_MODEL;
 }
 
 const INBOX_COLUMN_ID = "inbox";
@@ -140,6 +156,36 @@ const AGENT_DISALLOWED_TOOLS = [
   "Bash(git push --force:*)",
   "Bash(git push -f:*)",
 ].join(",");
+
+// Agents report completion by printing this block in their normal output —
+// DeStill already parses every assistant message, so this needs no network
+// tool, no port, and no extra permissions. The taskId is implied by which
+// agent produced the text, so the agent can't report against the wrong task.
+const COMPLETE_OPEN = "<destill-task-complete>";
+const COMPLETE_CLOSE = "</destill-task-complete>";
+const COMPLETE_RE = new RegExp(`${COMPLETE_OPEN}\\s*([\\s\\S]*?)\\s*${COMPLETE_CLOSE}`);
+
+function parseCompletionMarker(
+  text: string,
+): { branchName: string; prUrl: string; summary?: string } | null {
+  const body = text.match(COMPLETE_RE)?.[1];
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(body);
+    if (typeof parsed?.branchName !== "string" || typeof parsed?.prUrl !== "string") {
+      console.warn("[agent:complete] marker missing branchName/prUrl");
+      return null;
+    }
+    return {
+      branchName: parsed.branchName,
+      prUrl: parsed.prUrl,
+      summary: typeof parsed.summary === "string" ? parsed.summary : undefined,
+    };
+  } catch {
+    console.warn("[agent:complete] marker body was not valid JSON");
+    return null;
+  }
+}
 
 function updateTaskFields(taskId: string, patch: Partial<Task>): void {
   const data = store.get("appData") as AppData;
@@ -178,6 +224,77 @@ function findWorktreeForBranch(repoPath: string, branch: string): string | null 
     console.error("[agent] worktree list failed:", err);
   }
   return null;
+}
+
+// A GUI-launched app inherits launchd's minimal PATH, not the shell's — so
+// version-manager shims (nvm, rbenv, volta) where `claude` and friends live
+// are invisible. Ask the login shell once and reuse its PATH for every spawn.
+let shellPathCache: string | null = null;
+function resolveShellPath(): string {
+  if (shellPathCache) return shellPathCache;
+  const fallback = `/usr/local/bin:/opt/homebrew/bin:${process.env.HOME ?? ""}/.local/bin:${process.env.PATH ?? "/usr/bin:/bin"}`;
+  try {
+    const shell = process.env.SHELL || "/bin/zsh";
+    const out = execSync(`"${shell}" -ilc 'echo $PATH'`, {
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    })
+      .toString()
+      .trim()
+      .split("\n")
+      .pop();
+    shellPathCache = out ? `${out}:${fallback}` : fallback;
+  } catch (err) {
+    console.warn("[env] could not read login shell PATH:", err);
+    shellPathCache = fallback;
+  }
+  return shellPathCache;
+}
+
+// Resolve the repo's default branch — repos differ (main, master, develop),
+// so never assume "main". Prefers origin/HEAD, then the remote's advertised
+// HEAD, then the first candidate branch that actually exists.
+function detectDefaultBranch(repoPath: string): string {
+  const run = (cmd: string) =>
+    execSync(cmd, { cwd: repoPath, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  try {
+    // refs/remotes/origin/HEAD -> refs/remotes/origin/develop
+    const name = run("git symbolic-ref --quiet refs/remotes/origin/HEAD").replace(
+      /^refs\/remotes\/origin\//,
+      "",
+    );
+    if (name) return name;
+  } catch {
+    // origin/HEAD not set locally — fall through
+  }
+  try {
+    // Ask the remote directly, then cache it so later spawns work offline.
+    const name = run("git ls-remote --symref origin HEAD").match(
+      /^ref: refs\/heads\/(\S+)\s+HEAD$/m,
+    )?.[1];
+    if (name) {
+      try {
+        execSync(`git remote set-head origin "${name}"`, { cwd: repoPath });
+      } catch {
+        // caching is best-effort
+      }
+      return name;
+    }
+  } catch {
+    // offline or no remote — fall through
+  }
+  for (const candidate of ["main", "master", "develop", "trunk"]) {
+    for (const ref of [`refs/remotes/origin/${candidate}`, `refs/heads/${candidate}`]) {
+      try {
+        run(`git rev-parse --verify --quiet "${ref}"`);
+        return candidate;
+      } catch {
+        // not this one
+      }
+    }
+  }
+  console.warn("[agent] could not detect default branch — falling back to main");
+  return "main";
 }
 
 async function fetchTicketDetails(task: Task, settings: Settings): Promise<string> {
@@ -500,7 +617,7 @@ function startHttpServer(): void {
   });
 
   server.listen(PORT, "127.0.0.1", () => {
-    console.log(`Task manager API listening on http://127.0.0.1:${PORT}`);
+    console.log(`DeStill API listening on http://127.0.0.1:${PORT}`);
   });
 }
 
@@ -547,8 +664,8 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
-  app.setName("Task Manager");
-  app.setAppUserModelId("com.personal.taskmanager");
+  app.setName("DeStill");
+  app.setAppUserModelId("com.personal.destill");
 
   // No agent process can survive a restart — reset any task stuck in
   // "agent" status so the panel and board reflect reality.
@@ -716,11 +833,69 @@ app.whenReady().then(() => {
     },
   );
 
+  // Rebuild a readable transcript from Claude Code's own session log so a
+  // task's conversation survives app restarts.
+  ipcMain.handle("agent:history", (_event, { taskId }: { taskId: string }) => {
+    const task = (store.get("appData") as AppData).tasks.find((t) => t.id === taskId);
+    if (!task?.agentSessionId) return { entries: [] };
+    const root = join(homedir(), ".claude", "projects");
+    let file: string | null = null;
+    try {
+      for (const dir of readdirSync(root)) {
+        const candidate = join(root, dir, `${task.agentSessionId}.jsonl`);
+        if (existsSync(candidate)) {
+          file = candidate;
+          break;
+        }
+      }
+    } catch {
+      return { entries: [] };
+    }
+    if (!file) return { entries: [] };
+
+    const entries: { role: "user" | "assistant"; text: string }[] = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      let ev: { type?: string; message?: { content?: unknown } };
+      try {
+        ev = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (ev.type !== "user" && ev.type !== "assistant") continue;
+      const content = ev.message?.content;
+      const text = (
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .filter((b: { type?: string }) => b.type === "text")
+                .map((b: { text?: string }) => b.text ?? "")
+                .join("\n")
+            : ""
+      )
+        .replace(COMPLETE_RE, "")
+        .trim();
+      if (!text) continue;
+      const role = ev.type;
+      // Launch prompts embed the whole ticket and instructions; don't dump them.
+      entries.push({
+        role,
+        text: role === "user" && text.length > 500 ? `${text.slice(0, 500)}…` : text,
+      });
+    }
+    return { entries };
+  });
+
   ipcMain.handle(
     "agent:spawn",
     async (
       _event,
-      { taskId, repoPath: repoPathArg }: { taskId: string; repoPath: string },
+      {
+        taskId,
+        repoPath: repoPathArg,
+        message,
+      }: { taskId: string; repoPath: string; message?: string },
     ) => {
       const data = store.get("appData") as AppData;
       const task = data.tasks.find((t) => t.id === taskId);
@@ -732,7 +907,7 @@ app.whenReady().then(() => {
       const repoPath = column?.repoPath || repoPathArg;
       if (!repoPath)
         return { success: false, error: "No repository linked to this column" };
-      const baseBranch = column?.baseBranch?.trim() || "main";
+      const baseBranch = column?.baseBranch?.trim() || detectDefaultBranch(repoPath);
 
       // Follow-up mode: the task already has a branch (Review PR tasks, or
       // any task an agent previously completed against a branch).
@@ -817,6 +992,22 @@ app.whenReady().then(() => {
           ? task.agentSessionId
           : undefined;
 
+      // A message to an existing session carries only the user's words — the
+      // resumed session already holds the prompt, ticket and prior work. If
+      // that session can't be resumed, fail loudly instead of sending a
+      // context-free message.
+      const userMessage = message?.trim();
+      if (userMessage && !resumeSessionId) {
+        updateTaskFields(taskId, {
+          status: task.completed ? "idle" : "available",
+          agentId: undefined,
+        });
+        return {
+          success: false,
+          error: "No resumable session for this task. Launch an agent (⚡) to start a new one.",
+        };
+      }
+
       updateTaskFields(taskId, { branchName, agentWorktree: worktreePath });
 
       // ── Build the prompt ─────────────────────────────────
@@ -827,10 +1018,10 @@ app.whenReady().then(() => {
       const promptTemplate =
         (data.prompts as Record<string, string> | undefined)?.[promptKey] ?? "";
 
-      const ticketDetails = await fetchTicketDetails(task, settings);
+      const ticketDetails = userMessage ? "" : await fetchTicketDetails(task, settings);
 
       let prFeedback = "";
-      if (isFollowUp && task.prUrl && settings.githubToken) {
+      if (!userMessage && isFollowUp && task.prUrl && settings.githubToken) {
         prFeedback = await fetchPrReviewContext(task.prUrl, settings.githubToken);
       }
 
@@ -850,32 +1041,40 @@ app.whenReady().then(() => {
 
       const completionContext = [
         "## Completion",
-        `Task ID for the completion endpoint: ${taskId}`,
-        "When your work is pushed and the PR is created or updated, you MUST call:",
-        "curl -s -X POST http://127.0.0.1:7842/task/agent-complete \\",
-        "  -H 'Content-Type: application/json' \\",
-        `  -d '{"taskId":"${taskId}","branchName":"<branch>","prUrl":"<url>","summary":"<2-5 sentence summary of what you implemented, what you intentionally left out, and any TODOs for the reviewer>"}'`,
+        "When your work is pushed and the PR is created or updated, report it by",
+        "printing this block as the LAST thing in your final message — nothing after it:",
+        "",
+        `${COMPLETE_OPEN}`,
+        '{"branchName":"<branch>","prUrl":"<url>","summary":"<2-5 sentence summary of what you implemented, what you intentionally left out, and any TODOs for the reviewer>"}',
+        `${COMPLETE_CLOSE}`,
+        "",
+        "Print it literally in your reply — do NOT use a tool, a shell command, or a file.",
+        "Emit it exactly once, only when the PR genuinely exists.",
       ].join("\n");
 
-      const taskDescription = [
-        promptTemplate,
-        branchContext,
-        completionContext,
-        ticketDetails,
-        prFeedback,
-        [task.title, task.description].filter(Boolean).join("\n"),
-      ]
-        .filter(Boolean)
-        .join("\n\n");
+      const taskDescription =
+        userMessage ??
+        [
+          promptTemplate,
+          branchContext,
+          completionContext,
+          ticketDetails,
+          prFeedback,
+          [task.title, task.description].filter(Boolean).join("\n"),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
 
       // ── Spawn claude ─────────────────────────────────────
       const spawnEnv: NodeJS.ProcessEnv = {
         ...process.env,
-        PATH: `/usr/local/bin:/opt/homebrew/bin:${process.env.HOME ?? ""}/.local/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        PATH: resolveShellPath(),
         ...(settings.jiraToken ? { JIRA_API_TOKEN: settings.jiraToken } : {}),
       };
       const args = [
         "-p",
+        "--model",
+        resolveModel(task.model, settings),
         "--verbose",
         "--output-format",
         "stream-json",
@@ -899,6 +1098,15 @@ app.whenReady().then(() => {
         console.error(`[agent:spawn] spawn error:`, err);
         activeAgents.delete(taskId);
         updateTaskFields(taskId, { status: "available", agentId: undefined });
+        // The IPC call already resolved, so the only way the user learns the
+        // agent never started is the log pane — say why, not just nothing.
+        const detail =
+          (err as NodeJS.ErrnoException).code === "ENOENT"
+            ? "Could not start the agent: `claude` was not found on PATH.\nInstall it with `npm install -g @anthropic-ai/claude-code`, then restart DeStill."
+            : `Could not start the agent: ${err.message}`;
+        BrowserWindow.getAllWindows().forEach((win) =>
+          win.webContents.send("agent:log", { taskId, chunk: `${detail}\n` }),
+        );
       });
 
       // Initial prompt goes over stdin as a stream-json user message; stdin
@@ -931,7 +1139,20 @@ app.whenReady().then(() => {
               const content = event.message?.content;
               if (Array.isArray(content)) {
                 for (const block of content) {
-                  if (block.type === "text") emitText(block.text + "\n");
+                  if (block.type !== "text") continue;
+                  // Strip the marker so the user sees prose, not protocol.
+                  emitText(block.text.replace(COMPLETE_RE, "").trimEnd() + "\n");
+                  const done = task.completed ? null : parseCompletionMarker(block.text);
+                  if (done) {
+                    const res = agentCompleteTask(
+                      taskId,
+                      done.branchName,
+                      done.prUrl,
+                      done.summary,
+                    );
+                    console.log(`[agent:complete] taskId=${taskId}`, res);
+                    if (!res.success) emitText(`Could not complete task: ${res.error}\n`);
+                  }
                 }
               }
             } else if (event.type === "text") {
@@ -939,6 +1160,8 @@ app.whenReady().then(() => {
             } else if (event.type === "system" && event.subtype === "init" && event.session_id) {
               updateTaskFields(taskId, { agentSessionId: event.session_id });
             } else if (event.type === "result") {
+              // Chatting with a closed task: one turn, then let the process go.
+              if (task.completed) claudeProcess.stdin?.end();
               const patch: Partial<Task> = {};
               if (typeof event.total_cost_usd === "number") patch.agentCostUsd = event.total_cost_usd;
               if (typeof event.duration_ms === "number") patch.agentDurationMs = event.duration_ms;
@@ -958,8 +1181,11 @@ app.whenReady().then(() => {
         // If the agent died without reporting completion, release the task.
         const d = store.get("appData") as AppData;
         const t = d.tasks.find((x) => x.id === taskId);
-        if (t && !t.completed && t.status === "agent") {
-          updateTaskFields(taskId, { status: "available", agentId: undefined });
+        if (t && t.status === "agent") {
+          updateTaskFields(taskId, {
+            status: t.completed ? "idle" : "available",
+            agentId: undefined,
+          });
         }
         BrowserWindow.getAllWindows().forEach((win) =>
           win.webContents.send("agent:exited", { taskId, code }),
@@ -1002,7 +1228,7 @@ app.whenReady().then(() => {
 
     const spawnEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      PATH: `/usr/local/bin:/opt/homebrew/bin:${process.env.HOME ?? ""}/.local/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      PATH: resolveShellPath(),
     };
 
     return new Promise((resolve) => {
@@ -1011,6 +1237,8 @@ app.whenReady().then(() => {
         [
           "-p",
           planPrompt,
+          "--model",
+          resolveModel(task.model, settings),
           "--permission-mode",
           "plan",
           "--output-format",
@@ -1059,7 +1287,7 @@ app.whenReady().then(() => {
   );
 
   tray = new Tray(createTrayIcon());
-  tray.setToolTip("Task Manager");
+  tray.setToolTip("DeStill");
   tray.on("click", () => {
     if (!mainWindow) createWindow();
     else {

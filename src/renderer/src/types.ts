@@ -36,7 +36,14 @@ export interface Task {
   agentCostUsd?: number
   agentDurationMs?: number
   archivedColumnName?: string
+  model?: string
 }
+
+export const MODEL_OPTIONS = [
+  { value: 'opus', label: 'Opus' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' }
+] as const
 
 export function getTaskType(task: Task): TaskType {
   if (task.agentGenerated) return 'agent_generated'

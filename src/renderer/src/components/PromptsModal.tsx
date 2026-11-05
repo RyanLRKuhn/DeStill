@@ -59,7 +59,7 @@ export function PromptsModal({ onClose }: Props) {
             />
           </div>
           <div className="form-group">
-            <label htmlFor="prompt-followup">Follow-up runs (existing branch/PR)</label>
+            <label htmlFor="prompt-followup">Runs on an existing branch/PR</label>
             <textarea
               id="prompt-followup"
               value={followup}

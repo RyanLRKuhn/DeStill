@@ -20,6 +20,7 @@ export function EditTaskModal({ task, onClose }: Props) {
     dueDate: task.dueDate,
     prUrl: task.prUrl,
     status: task.status ?? 'idle',
+    model: task.model,
   }
 
   function handleSubmit(data: EditFormData) {
@@ -33,6 +34,7 @@ export function EditTaskModal({ task, onClose }: Props) {
       status: data.status,
       dueDate: data.dueDate,
       prUrl: data.prUrl,
+      model: data.model,
     })
     onClose()
   }

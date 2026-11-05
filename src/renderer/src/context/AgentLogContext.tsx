@@ -14,6 +14,12 @@ interface AgentLogState {
 
 interface AgentLogContextValue extends AgentLogState {
   sendInput: (taskId: string, text: string) => Promise<{ success: boolean; error?: string }>
+  loadHistory: (taskId: string) => Promise<void>
+  startWithMessage: (
+    taskId: string,
+    repoPath: string,
+    text: string
+  ) => Promise<{ success: boolean; error?: string }>
 }
 
 const AgentLogContext = createContext<AgentLogContextValue | null>(null)
@@ -43,24 +49,49 @@ export function AgentLogProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const sendInput = useCallback(async (taskId: string, text: string) => {
-    const result = await window.agent.sendInput({ taskId, text })
-    if (result.success) {
-      setState((prev) => ({
-        ...prev,
-        entries: {
-          ...prev.entries,
-          [taskId]: [...(prev.entries[taskId] ?? []), { role: 'user', text }]
-        },
-        // A new turn means the previous exit record is stale for display
-        exited: { ...prev.exited, [taskId]: prev.exited[taskId] ?? null }
-      }))
-    }
-    return result
+  const recordUserMessage = useCallback((taskId: string, text: string) => {
+    setState((prev) => ({
+      ...prev,
+      entries: {
+        ...prev.entries,
+        [taskId]: [...(prev.entries[taskId] ?? []), { role: 'user', text }]
+      },
+      // A new turn means the previous exit record is stale for display
+      exited: { ...prev.exited, [taskId]: prev.exited[taskId] ?? null }
+    }))
   }, [])
 
+  const sendInput = useCallback(
+    async (taskId: string, text: string) => {
+      const result = await window.agent.sendInput({ taskId, text })
+      if (result.success) recordUserMessage(taskId, text)
+      return result
+    },
+    [recordUserMessage]
+  )
+
+  const loadHistory = useCallback(async (taskId: string) => {
+    const { entries } = await window.agent.history({ taskId })
+    if (entries.length === 0) return
+    // Live output that arrived meanwhile wins; history only fills an empty pane.
+    setState((prev) =>
+      (prev.entries[taskId]?.length ?? 0) > 0
+        ? prev
+        : { ...prev, entries: { ...prev.entries, [taskId]: entries } }
+    )
+  }, [])
+
+  const startWithMessage = useCallback(
+    async (taskId: string, repoPath: string, text: string) => {
+      const result = await window.agent.spawn({ taskId, repoPath, message: text })
+      if (result.success) recordUserMessage(taskId, text)
+      return result
+    },
+    [recordUserMessage]
+  )
+
   return (
-    <AgentLogContext.Provider value={{ ...state, sendInput }}>
+    <AgentLogContext.Provider value={{ ...state, sendInput, startWithMessage, loadHistory }}>
       {children}
     </AgentLogContext.Provider>
   )

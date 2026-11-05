@@ -15,8 +15,8 @@ type Action =
   | { type: 'ADD_COLUMN'; name: string; repoPath?: string }
   | { type: 'DELETE_COLUMN'; id: string }
   | { type: 'EDIT_COLUMN'; id: string; repoPath: string; baseBranch?: string }
-  | { type: 'ADD_TASK'; columnId: string; title: string; description: string; ticket?: string; taskType?: 'work' | 'personal' | 'freelance'; status?: WorkStatus; dueDate?: string; prUrl?: string }
-  | { type: 'EDIT_TASK'; id: string; title: string; description: string; ticket?: string; taskType?: 'work' | 'personal' | 'freelance'; status?: WorkStatus; dueDate?: string; prUrl?: string }
+  | { type: 'ADD_TASK'; columnId: string; title: string; description: string; ticket?: string; taskType?: 'work' | 'personal' | 'freelance'; status?: WorkStatus; dueDate?: string; prUrl?: string; model?: string }
+  | { type: 'EDIT_TASK'; id: string; title: string; description: string; ticket?: string; taskType?: 'work' | 'personal' | 'freelance'; status?: WorkStatus; dueDate?: string; prUrl?: string; model?: string }
   | { type: 'SET_TASK_STATUS'; id: string; status: WorkStatus }
   | { type: 'COMPLETE_TASK'; id: string }
   | { type: 'UNCOMPLETE_TASK'; id: string }
@@ -86,6 +86,7 @@ function reducer(state: State, action: Action): State {
         ...(action.taskType ? { taskType: action.taskType } : {}),
         ...(action.dueDate ? { dueDate: action.dueDate } : {}),
         ...(action.prUrl ? { prUrl: action.prUrl } : {}),
+        ...(action.model ? { model: action.model } : {}),
         status: action.status ?? 'idle'
       }
       return { ...state, tasks: [...state.tasks, task] }
@@ -96,7 +97,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         tasks: state.tasks.map((t) =>
           t.id === action.id
-            ? { ...t, title: action.title, description: action.description, ticket: action.ticket, taskType: action.taskType, status: action.status ?? t.status ?? 'idle', dueDate: action.dueDate ?? undefined, prUrl: action.prUrl ?? undefined }
+            ? { ...t, title: action.title, description: action.description, ticket: action.ticket, taskType: action.taskType, status: action.status ?? t.status ?? 'idle', dueDate: action.dueDate ?? undefined, prUrl: action.prUrl ?? undefined, model: action.model ?? undefined }
             : t
         )
       }

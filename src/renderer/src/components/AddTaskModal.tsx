@@ -20,7 +20,8 @@ export function AddTaskModal({ column, onClose }: Props) {
       taskType: data.taskType,
       ...(data.ticket ? { ticket: data.ticket } : {}),
       ...(data.dueDate ? { dueDate: data.dueDate } : {}),
-      ...(data.prUrl ? { prUrl: data.prUrl } : {})
+      ...(data.prUrl ? { prUrl: data.prUrl } : {}),
+      ...(data.model ? { model: data.model } : {})
     })
     onClose()
   }

@@ -12,8 +12,8 @@ declare global {
       onQuickCapture: (callback: () => void) => () => void
     }
     settings: {
-      get: () => Promise<{ jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: Repo[]; jiraEnabled?: boolean; jiraProjectKey?: string; githubToken?: string; githubUsername?: string; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[] }>
-      set: (settings: { jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: Repo[]; jiraEnabled?: boolean; jiraProjectKey?: string; githubToken?: string; githubUsername?: string; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[] }) => Promise<void>
+      get: () => Promise<{ jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: Repo[]; jiraEnabled?: boolean; jiraProjectKey?: string; githubToken?: string; githubUsername?: string; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[]; defaultModel?: string }>
+      set: (settings: { jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: Repo[]; jiraEnabled?: boolean; jiraProjectKey?: string; githubToken?: string; githubUsername?: string; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[]; defaultModel?: string }) => Promise<void>
     }
     github: {
       resync: () => Promise<{ success: boolean; created?: number; error?: string }>
@@ -34,7 +34,9 @@ declare global {
       spawn: (params: {
         taskId: string
         repoPath: string
+        message?: string
       }) => Promise<{ success: boolean; agentId?: string; error?: string }>
+      history: (params: { taskId: string }) => Promise<{ entries: { role: 'user' | 'assistant'; text: string }[] }>
       plan: (params: { taskId: string }) => Promise<{ success: boolean; plan?: string; error?: string }>
       sendInput: (params: { taskId: string; text: string }) => Promise<{ success: boolean; error?: string }>
       onLog: (callback: (payload: { taskId: string; chunk: string }) => void) => () => void

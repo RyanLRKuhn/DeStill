@@ -68,7 +68,7 @@ export function TaskCard({ task }: Props) {
                 <button
                   className="complete-btn"
                   onClick={handleAgentSpawn}
-                  title={task.branchName ? 'Spawn follow-up agent (existing branch)' : 'Spawn agent'}
+                  title={task.branchName ? 'Spawn agent (existing branch)' : 'Spawn agent'}
                 >
                   ⚡
                 </button>
