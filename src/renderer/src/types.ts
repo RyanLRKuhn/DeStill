@@ -12,7 +12,7 @@ export interface Column {
 }
 
 export type TaskType = 'work' | 'personal' | 'freelance' | 'agent_generated' | 'followup'
-export type WorkStatus = 'idle' | 'in_progress' | 'agent' | 'available'
+export type WorkStatus = 'idle' | 'in_progress' | 'agent' | 'available' | 'review'
 
 export interface Task {
   id: string

@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('store', {
 
 contextBridge.exposeInMainWorld('settings', {
   get: () => ipcRenderer.invoke('settings:get'),
-  set: (settings: { jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: { id: string; name: string; path: string }[]; jiraEnabled?: boolean; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[]; githubToken?: string; githubUsername?: string; jiraProjectKey?: string; defaultModel?: string }) =>
+  set: (settings: { jiraToken?: string; jiraEmail?: string; jiraBaseUrl?: string; jiraStatusFilters?: string[]; repos?: { id: string; name: string; path: string }[]; jiraEnabled?: boolean; linearApiKey?: string; linearEnabled?: boolean; linearStatusFilters?: string[]; githubToken?: string; githubUsername?: string; jiraProjectKey?: string; defaultModel?: string; apiToken?: string }) =>
     ipcRenderer.invoke('settings:set', settings)
 })
 
@@ -60,6 +60,13 @@ contextBridge.exposeInMainWorld('agent', {
       callback(payload)
     ipcRenderer.on('agent:log', handler)
     return () => ipcRenderer.removeListener('agent:log', handler)
+  },
+
+  onUserInput: (callback: (payload: { taskId: string; text: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { taskId: string; text: string }) =>
+      callback(payload)
+    ipcRenderer.on('agent:user-input', handler)
+    return () => ipcRenderer.removeListener('agent:user-input', handler)
   },
 
   onExited: (callback: (payload: { taskId: string; code: number | null }) => void) => {

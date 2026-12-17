@@ -187,10 +187,7 @@ Do not replace the existing PR description — append only.
 
 **Both steps above are required regardless of whether the work came from a Jira ticket or a plain description.** Do not skip the PR or the completion call — they are mandatory for every task.
 
-When complete, call:
-  curl -s -X POST http://127.0.0.1:7842/task/agent-complete \
-    -H 'Content-Type: application/json' \
-    -d '{"taskId":"<TASK_ID>","branchName":"<branch>","prUrl":"<url>"}'
+DeStill appends a "Completion" section to this prompt telling you how to report the finished PR — follow it.
 
 ---
 

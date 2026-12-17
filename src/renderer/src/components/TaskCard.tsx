@@ -118,11 +118,11 @@ export function TaskCard({ task }: Props) {
             )}
             {dueDateLabel && <span className={`task-due ${dueDateLabel.cls}`}>{dueDateLabel.label}</span>}
             <span className={`task-status task-status-${task.status ?? 'idle'}`}>
-              {task.status === 'in_progress' ? 'In Progress' : task.status === 'agent' ? 'Agent' : task.status === 'available' ? 'Available' : 'Idle'}
+              {task.status === 'in_progress' ? 'In Progress' : task.status === 'agent' ? 'Agent' : task.status === 'available' ? 'Available' : task.status === 'review' ? 'Review' : 'Idle'}
             </span>
           </div>
           {task.description && <p className="task-description">{task.description}</p>}
-          {task.completed && task.completionSummary && (
+          {(task.completed || task.status === 'review') && task.completionSummary && (
             <p className="task-summary">{task.completionSummary}</p>
           )}
           {task.completed && (task.agentCostUsd != null || task.agentDurationMs != null) && (

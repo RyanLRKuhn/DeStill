@@ -40,11 +40,22 @@ export function AgentLogProvider({ children }: { children: React.ReactNode }) {
         return { ...prev, entries: { ...prev.entries, [taskId]: next } }
       })
     })
+    // Messages sent through the local API, not this window's input
+    const unsubUserInput = window.agent.onUserInput(({ taskId, text }) => {
+      setState((prev) => ({
+        ...prev,
+        entries: {
+          ...prev.entries,
+          [taskId]: [...(prev.entries[taskId] ?? []), { role: 'user', text }]
+        }
+      }))
+    })
     const unsubExited = window.agent.onExited(({ taskId, code }) => {
       setState((prev) => ({ ...prev, exited: { ...prev.exited, [taskId]: code } }))
     })
     return () => {
       unsubLog()
+      unsubUserInput()
       unsubExited()
     }
   }, [])

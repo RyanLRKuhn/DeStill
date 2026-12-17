@@ -198,14 +198,14 @@ export function CreateTaskForm(props: Props) {
         <div className="form-group">
           <label>Status</label>
           <div className="status-toggle">
-            {(['idle', 'in_progress', 'available', 'agent'] as WorkStatus[]).map((s) => (
+            {(['idle', 'in_progress', 'available', 'review', 'agent'] as WorkStatus[]).map((s) => (
               <button
                 key={s}
                 type="button"
                 className={`status-option status-option-${s} ${status === s ? 'active' : ''}`}
                 onClick={() => setStatus(s)}
               >
-                {s === 'idle' ? 'Idle' : s === 'in_progress' ? 'In Progress' : s === 'available' ? 'Available' : 'Agent'}
+                {s === 'idle' ? 'Idle' : s === 'in_progress' ? 'In Progress' : s === 'available' ? 'Available' : s === 'review' ? 'Review' : 'Agent'}
               </button>
             ))}
           </div>

@@ -398,6 +398,11 @@ body {
   background: hsl(50, 40%, 10%);
   border: 1px solid hsl(50, 60%, 28%);
 }
+.task-status-review {
+  color: hsl(25, 90%, 65%);
+  background: hsl(25, 40%, 10%);
+  border: 1px solid hsl(25, 60%, 30%);
+}
 
 /* ── Status toggle (edit modal) ──────────────────────── */
 .status-toggle {
@@ -434,6 +439,11 @@ body {
   color: hsl(50, 90%, 60%);
   border-color: hsl(50, 60%, 35%);
   background: hsl(50, 40%, 10%);
+}
+.status-option-review.active {
+  color: hsl(25, 90%, 65%);
+  border-color: hsl(25, 60%, 35%);
+  background: hsl(25, 40%, 10%);
 }
 
 .task-description {
@@ -1503,4 +1513,14 @@ body {
   color: var(--text-muted);
   font-weight: 400;
   font-size: 11px;
+}
+
+.api-token-row {
+  display: flex;
+  gap: 8px;
+}
+
+.api-token-row input {
+  flex: 1;
+  min-width: 0;
 }

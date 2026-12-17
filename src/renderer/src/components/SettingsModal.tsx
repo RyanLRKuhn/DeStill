@@ -21,6 +21,7 @@ export function SettingsPage({ onClose }: Props) {
   const [newRepoName, setNewRepoName] = useState('')
   const [newRepoPath, setNewRepoPath] = useState('')
   const [defaultModel, setDefaultModel] = useState('')
+  const [apiToken, setApiToken] = useState('')
   const [saved, setSaved] = useState(false)
 
   const [availableProjects, setAvailableProjects] = useState<{ key: string; name: string }[]>([])
@@ -52,6 +53,7 @@ export function SettingsPage({ onClose }: Props) {
       setJiraProjectKey(s.jiraProjectKey ?? '')
       setRepos(s.repos ?? [])
       setDefaultModel(s.defaultModel ?? '')
+      setApiToken(s.apiToken ?? '')
       setGithubToken(s.githubToken ?? '')
       setGithubUsername(s.githubUsername ?? '')
 
@@ -131,6 +133,7 @@ export function SettingsPage({ onClose }: Props) {
       jiraProjectKey: jiraProjectKey || undefined,
       repos,
       defaultModel: defaultModel || undefined,
+      apiToken: apiToken.trim() || undefined,
       githubToken: githubToken.trim() || undefined,
       githubUsername: githubUsername.trim() || undefined,
       linearApiKey: linearApiKey.trim() || undefined,
@@ -244,6 +247,29 @@ export function SettingsPage({ onClose }: Props) {
                 )}
               </select>
               <p className="form-hint">Used for agent and plan runs unless a task sets its own model.</p>
+            </div>
+            <div className="form-group">
+              <label htmlFor="api-token">Local API token</label>
+              <div className="api-token-row">
+                <input
+                  id="api-token"
+                  type="password"
+                  value={apiToken}
+                  onChange={(e) => setApiToken(e.target.value)}
+                  placeholder="Not required"
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setApiToken(crypto.randomUUID().replace(/-/g, ''))}
+                >
+                  Generate
+                </button>
+              </div>
+              <p className="form-hint">
+                When set, requests to the local API on 127.0.0.1:7842 must send <code>Authorization: Bearer &lt;token&gt;</code>.
+              </p>
             </div>
           </div>
 

@@ -12,7 +12,10 @@ interface Props {
 function taskState(task: Task): { label: string; cls: string } {
   if (task.completed) return { label: 'Done', cls: 'done' }
   if (task.status === 'agent') return { label: 'Running', cls: 'running' }
-  if (task.agentGenerated || task.branchName) return { label: 'Review', cls: 'review' }
+  // agentGenerated + prUrl is a legacy "Review PR" task; agent-filed tasks have no PR.
+  if (task.status === 'review' || (task.agentGenerated && task.prUrl)) return { label: 'Review', cls: 'review' }
+  // Has a branch but never reported completion — the agent stopped mid-run.
+  if (task.branchName) return { label: 'Stopped', cls: 'idle' }
   return { label: 'Not started', cls: 'idle' }
 }
 
